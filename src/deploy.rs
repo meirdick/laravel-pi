@@ -1,0 +1,280 @@
+//! `pi:deploy`: build for the Pi, copy the app, and run it as two systemd services.
+
+use std::path::Path;
+
+use laravel::process::{OutputKind, Process};
+
+use crate::remote::{Remote, quote};
+
+/// The `.env` the first deploy writes on the Pi. Later deploys keep the Pi's `.env`.
+const ENV_TEMPLATE: &str = include_str!("../stubs/env.pi");
+
+/// What to deploy, and where.
+#[derive(Debug, Clone)]
+pub struct Plan {
+    /// Binary name, from the app's `Cargo.toml` (`target/<triple>/release/<app>`).
+    pub app: String,
+    /// App name for humans (`APP_NAME`).
+    pub name: String,
+    pub remote: Remote,
+    /// Folder on the Pi. Empty: `~/<app>`.
+    pub dir: String,
+    pub target: String,
+}
+
+impl Plan {
+    pub fn binary(&self) -> String {
+        format!("target/{}/release/{}", self.target, self.app)
+    }
+
+    /// The service names: `<app>` (server) and `<app>-worker`.
+    pub fn units(&self) -> (String, String) {
+        (self.app.clone(), format!("{}-worker", self.app))
+    }
+}
+
+/// Run a local build step and show its output.
+pub async fn local(args: &[&str]) -> laravel::Result<()> {
+    let result = Process::new(args.to_vec())
+        .forever()
+        .on_output(|output| match output.kind() {
+            OutputKind::Stdout => print!("{}", output.text()),
+            OutputKind::Stderr => eprint!("{}", output.text()),
+        })
+        .run()
+        .await?;
+    if result.failed() {
+        return Err(laravel::Error::msg(format!("`{}` failed", args.join(" "))));
+    }
+    Ok(())
+}
+
+/// `true` when a program is on PATH.
+pub async fn installed(program: &str, version_flag: &str) -> bool {
+    Process::new([program, version_flag])
+        .run()
+        .await
+        .is_ok_and(|r| r.successful())
+}
+
+/// The cross-compile command: `cargo zigbuild` if installed, else `cross`.
+pub async fn build_command(target: &str) -> laravel::Result<Vec<String>> {
+    if installed("cargo-zigbuild", "--version").await {
+        return Ok(["cargo", "zigbuild", "--release", "--target", target]
+            .map(str::to_owned)
+            .to_vec());
+    }
+    if installed("cross", "--version").await {
+        return Ok(["cross", "build", "--release", "--target", target]
+            .map(str::to_owned)
+            .to_vec());
+    }
+    Err(laravel::Error::msg(format!(
+        "no cross-compiler found. Install one:\n  cargo install cargo-zigbuild   # also needs zig (https://ziglang.org)\n  rustup target add {target}"
+    )))
+}
+
+/// The binary name from the app's `Cargo.toml`: `[[bin]] name`, else `[package] name`.
+pub fn binary_name(manifest: &str) -> Option<String> {
+    let mut section = "";
+    let mut package = None;
+    let mut bin = None;
+    for line in manifest.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            section = line;
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        if key.trim() != "name" {
+            continue;
+        }
+        let value = value.trim().trim_matches('"').to_owned();
+        match section {
+            "[package]" => package = package.or(Some(value)),
+            "[[bin]]" => bin = bin.or(Some(value)),
+            _ => {}
+        }
+    }
+    bin.or(package)
+}
+
+/// Copy the build, the public assets, and the views to the Pi.
+pub async fn upload(plan: &Plan, dir: &str) -> laravel::Result<()> {
+    plan.remote
+        .output(&format!(
+            "mkdir -p {d}/storage {d}/resources {d}/public",
+            d = quote(dir)
+        ))
+        .await?;
+    if Path::new("public").is_dir() {
+        plan.remote
+            .sync("public/", &format!("{dir}/public/"), true)
+            .await?;
+    }
+    if Path::new("resources/views").is_dir() {
+        plan.remote
+            .sync("resources/views/", &format!("{dir}/resources/views/"), true)
+            .await?;
+    }
+    plan.remote
+        .sync(&plan.binary(), &format!("{dir}/{}.new", plan.app), false)
+        .await?;
+    Ok(())
+}
+
+/// The script that installs and starts the app on the Pi.
+///
+/// It keeps the Pi's `.env`, adds an access code and trusted hosts, runs
+/// migrations, writes the two systemd units, and restarts them.
+pub fn install_script(plan: &Plan, dir: &str) -> String {
+    let (server, worker) = plan.units();
+    let env = ENV_TEMPLATE.replace("{{APP_NAME}}", &plan.name.replace('"', ""));
+    format!(
+        r#"set -euo pipefail
+dir={dir}
+app={app}
+server={server}
+worker={worker}
+cd "$dir"
+user="$(id -un)"
+groups=""
+getent group gpio >/dev/null && groups="gpio"
+
+if [ ! -f .env ]; then
+    cat > .env <<'ENV'
+{env}ENV
+    key="base64:$(head -c 32 /dev/urandom | base64)"
+    sed -i "s|^APP_KEY=.*|APP_KEY=$key|" .env
+    sed -i "s|^APP_URL=.*|APP_URL=http://$(hostname).local:8000|" .env
+    echo "created .env"
+fi
+# 0.1 called it APP_ACCESS_CODE.
+sed -i 's/^APP_ACCESS_CODE=/PI_ACCESS_CODE=/' .env
+if ! grep -q '^PI_ACCESS_CODE=.' .env; then
+    sed -i '/^PI_ACCESS_CODE=/d' .env
+    echo "PI_ACCESS_CODE=$(shuf -i 100000-999999 -n 1)" >> .env
+fi
+ips="$(hostname -I | tr ' ' '\n' | grep -v ':' | grep -v '^$' | paste -sd, -)"
+if grep -q '^TRUSTED_HOSTS=' .env; then
+    sed -i "s|^TRUSTED_HOSTS=.*|TRUSTED_HOSTS=$ips|" .env
+else
+    echo "TRUSTED_HOSTS=$ips" >> .env
+fi
+
+sudo -n systemctl stop "$worker" 2>/dev/null || true
+mv "$app.new" "$app"
+chmod +x "$app"
+./"$app" migrate --force
+
+sudo -n tee /etc/systemd/system/"$server".service >/dev/null <<UNIT
+[Unit]
+Description=$app (Laravel Pi server)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=$user
+SupplementaryGroups=$groups
+WorkingDirectory=$dir
+ExecStartPre=+/bin/sh -c 'chmod a+w /sys/class/leds/ACT/brightness /sys/class/leds/ACT/trigger 2>/dev/null || true'
+ExecStart=$dir/$app
+Restart=always
+RestartSec=2
+MemoryMax=200M
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+
+sudo -n tee /etc/systemd/system/"$worker".service >/dev/null <<UNIT
+[Unit]
+Description=$app (Laravel Pi queue worker)
+After=$server.service
+Wants=$server.service
+
+[Service]
+User=$user
+SupplementaryGroups=$groups
+WorkingDirectory=$dir
+Environment=GPIO_DRIVER=remote
+ExecStart=$dir/$app queue:work --sleep=1
+Restart=always
+RestartSec=2
+TimeoutStopSec=30
+MemoryMax=100M
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+
+sudo -n systemctl daemon-reload
+sudo -n systemctl enable --quiet "$server" "$worker"
+sudo -n systemctl restart "$server"
+sleep 2
+sudo -n systemctl restart "$worker"
+sleep 2
+if ! systemctl is-active --quiet "$server"; then
+    echo "!! $server did not start. Last log lines:"
+    sudo -n journalctl -u "$server" -n 20 --no-pager
+    exit 1
+fi
+port="$(grep '^SERVER_PORT=' .env | cut -d= -f2)"
+echo "url=http://$(hostname).local:${{port:-8000}}"
+echo "code=$(grep '^PI_ACCESS_CODE=' .env | cut -d= -f2)"
+pids="$(pgrep -f "^$dir/$app" | paste -sd, -)"
+echo "memory=$( [ -n "$pids" ] && ps -o rss= -p "$pids" | awk '{{s+=$1}} END {{printf "%.0f MB", s/1024}}')"
+"#,
+        dir = quote(dir),
+        app = quote(&plan.app),
+        server = quote(&server),
+        worker = quote(&worker),
+    )
+}
+
+/// The app folder on the Pi: `PI_DIR`, or `~/<app>`.
+pub async fn resolve_dir(plan: &Plan) -> laravel::Result<String> {
+    if !plan.dir.trim().is_empty() {
+        return Ok(plan.dir.trim().to_owned());
+    }
+    let home = plan.remote.output("printf %s \"$HOME\"").await?;
+    Ok(format!("{}/{}", home.trim(), plan.app))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_the_binary_name() {
+        assert_eq!(
+            binary_name("[package]\nname = \"laravel-pi\"\n[lib]\nname = \"app\"\n").as_deref(),
+            Some("laravel-pi")
+        );
+        assert_eq!(
+            binary_name("[package]\nname = \"x\"\n[[bin]]\nname = \"server\"\n").as_deref(),
+            Some("server")
+        );
+    }
+
+    #[test]
+    fn the_install_script_quotes_and_names_units() {
+        let plan = Plan {
+            app: "laravel-pi".into(),
+            name: "Laravel Pi".into(),
+            remote: Remote::new("pi@raspberrypi.local"),
+            dir: String::new(),
+            target: "aarch64-unknown-linux-gnu".into(),
+        };
+        let script = install_script(&plan, "/home/pi/laravel-pi");
+        assert!(script.contains("dir='/home/pi/laravel-pi'"));
+        assert!(script.contains("worker='laravel-pi-worker'"));
+        assert!(script.contains("APP_NAME=\"Laravel Pi\""));
+        assert_eq!(
+            plan.binary(),
+            "target/aarch64-unknown-linux-gnu/release/laravel-pi"
+        );
+    }
+}

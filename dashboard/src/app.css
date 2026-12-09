@@ -1,0 +1,88 @@
+@import 'tailwindcss';
+
+@source not '../dist';
+
+@theme {
+    --font-sans:
+        'Instrument Sans', ui-sans-serif, system-ui, sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji',
+        'Segoe UI Symbol', 'Noto Color Emoji';
+    --color-brand: #f53003;
+    --color-brand-dark: #e02a00;
+}
+
+html {
+    color-scheme: dark;
+    background: var(--color-zinc-950);
+}
+
+/* Visible focus on every control */
+:where(a, button, input, select, textarea, summary):focus-visible {
+    outline: 2px solid var(--color-brand);
+    outline-offset: 2px;
+}
+
+/* Board scene */
+.board-hotspot:focus {
+    outline: none;
+}
+.board-hotspot .hotspot-ring {
+    stroke: transparent;
+    stroke-width: 3;
+    transition: stroke 120ms ease;
+}
+.board-hotspot:hover .hotspot-ring {
+    stroke: rgb(255 255 255 / 0.35);
+}
+.board-hotspot:focus-visible .hotspot-ring,
+.board-hotspot[aria-pressed='true'] .hotspot-ring {
+    stroke: var(--color-brand);
+}
+.relay-arm {
+    transition: all 90ms ease-out;
+}
+.wire-current {
+    stroke-dasharray: 3 14;
+    animation: wire-flow 0.9s linear infinite;
+    opacity: 0.85;
+}
+@keyframes wire-flow {
+    to {
+        stroke-dashoffset: -34;
+    }
+}
+.buzz-ring {
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: buzz 1s ease-out infinite;
+}
+@keyframes buzz {
+    from {
+        transform: scale(1);
+        opacity: 0.9;
+    }
+    to {
+        transform: scale(1.9);
+        opacity: 0;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    *,
+    ::before,
+    ::after {
+        transition-duration: 0s !important;
+        scroll-behavior: auto !important;
+    }
+    .wire-current {
+        animation: none;
+        stroke-dasharray: none;
+        opacity: 0.45;
+    }
+    .buzz-ring {
+        animation: none;
+        opacity: 0.6;
+    }
+    .animate-pulse {
+        animation: none;
+    }
+}
