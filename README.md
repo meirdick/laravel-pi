@@ -48,7 +48,7 @@ If `PI_HOST` is empty, it runs `pi:setup` first. Then it:
 2. Copies the binary, `public/`, and `resources/views/` to `~/<app>` on the Pi (`PI_DIR` changes this).
 3. On the first deploy, writes `.env` with a new `APP_KEY` and a 6-digit `PI_ACCESS_CODE`. Later deploys keep the Pi's `.env`.
 4. Sets `TRUSTED_HOSTS` to the Pi's LAN addresses and runs `migrate --force`.
-5. Installs and restarts two systemd services: `<app>` (the server, owns the pins) and `<app>-worker` (the queue worker).
+5. Installs and restarts the systemd services: `<app>` (the server, owns the pins), `<app>-worker` (the queue worker), and, with the `REVERB_*` keys, `<app>-reverb`.
 6. Prints the URL, the dashboard URL, the access code, and the memory use.
 
 Needs a 64-bit Raspberry Pi OS with NetworkManager, SSH, and passwordless `sudo` for your user.
@@ -59,7 +59,7 @@ Needs a 64-bit Raspberry Pi OS with NetworkManager, SSH, and passwordless `sudo`
 laravel pi:install            # finish adding Laravel Pi after cargo add
 laravel pi:setup              # find the Pi, set up key login, save PI_HOST
 laravel pi:find               # find Raspberry Pis on this network
-laravel pi:deploy             # build, copy, run as two services
+laravel pi:deploy             # build, copy, run as services
 laravel pi:wifi               # save a Wi-Fi network on the Pi
 laravel pi:status             # services, network, memory, temperature
 laravel pi:logs --follow      # the server's log (--worker for the worker)
@@ -69,6 +69,7 @@ laravel pi:run gpio:status    # run an app command on the Pi
 laravel pi:enable i2c         # turn on I2C, SPI, 1-Wire, or PWM on the Pi
 laravel pi:ssh                # a shell in the app folder
 laravel pi:skill              # copy the agent skill to .agents/skills/
+laravel make:device Fan --pin 18  # a device with on, off, and toggle
 ```
 
 ## Devices

@@ -11,7 +11,7 @@
 //! laravel pi:install            # finish adding Laravel Pi after cargo add
 //! laravel pi:setup              # find the Pi, set up key login, save PI_HOST
 //! laravel pi:find               # find Raspberry Pis on this network
-//! laravel pi:deploy             # build for the Pi, copy, run as two services
+//! laravel pi:deploy             # build for the Pi, copy, run as services
 //! laravel pi:wifi               # save a Wi-Fi network on the Pi
 //! laravel pi:status             # services, network, memory, temperature
 //! laravel pi:logs --follow      # the server's log
@@ -20,6 +20,7 @@
 //! laravel pi:run gpio:status    # run an app command on the Pi
 //! laravel pi:enable i2c         # turn on I2C, SPI, 1-Wire, or PWM on the Pi
 //! laravel pi:ssh                # open a shell in the app folder
+//! laravel make:device Fan --pin 18  # a device with on, off, and toggle
 //! ```
 //!
 //! Register the provider in `src/app.rs`, after the GPIO provider:
@@ -36,9 +37,14 @@ pub mod config;
 pub mod connect;
 pub mod dashboard;
 pub mod deploy;
+pub mod diagram;
 pub mod find;
 pub mod install;
+#[cfg(feature = "learn")]
+pub mod learn;
+pub mod make;
 pub mod remote;
+pub mod reverb;
 pub mod setup;
 pub mod wifi;
 
@@ -73,15 +79,18 @@ impl ServiceProvider for PiServiceProvider {
         });
 
         if config.dashboard {
+            #[cfg(feature = "learn")]
+            let learn = app.config().section::<learn::LearnConfig>().enabled;
             app.routing()
                 .assets("pi", laravel::embed!("dashboard/dist"));
             app.routing().web(|route| {
                 route.get("/pi", dashboard::page);
                 route.get("/pi/board", dashboard::page);
+                route.get("/pi/wiring", dashboard::page);
                 route.get("/pi/workbench", dashboard::page);
                 route.get("/pi/pair", dashboard::page);
             });
-            app.routing().api(|route| {
+            app.routing().api(move |route| {
                 use dashboard::*;
                 route.get("/pi/state", state);
                 route.get("/pi/stream", stream);
@@ -97,7 +106,24 @@ impl ServiceProvider for PiServiceProvider {
                 route.get("/pi/devices/{name}", device);
                 route.post("/pi/devices/{name}/{action}", device_act);
                 route.post("/pi/all-off", all_off);
+                route.get("/pi/diagram", crate::diagram::show);
+                route.post("/pi/diagram", crate::diagram::store);
+                route.delete("/pi/diagram", crate::diagram::destroy);
+                #[cfg(feature = "learn")]
+                if learn {
+                    route.get("/pi/learn", crate::learn::show);
+                    route.post("/pi/learn/unpair", crate::learn::unpair);
+                }
             });
+        }
+
+        #[cfg(feature = "learn")]
+        if app.config().section::<learn::LearnConfig>().enabled {
+            app.ticks()
+                .every(1.minutes(), learn::start)
+                .name("pi-learn")
+                .immediately()
+                .when(|host| host.is_server());
         }
 
         if config.wifi_setup {
@@ -113,5 +139,59 @@ impl ServiceProvider for PiServiceProvider {
                 .immediately()
                 .when(|host| host.is_server());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use laravel::testing::prelude::*;
+    use laravel_rust_gpio::GpioServiceProvider;
+
+    fn app() -> Application {
+        Application::configure()
+            .with_providers(|providers| {
+                providers.add(GpioServiceProvider::new());
+                providers.add(super::PiServiceProvider);
+            })
+            .create()
+    }
+
+    #[cfg(not(feature = "learn"))]
+    #[laravel::test(app = app)]
+    async fn the_learn_routes_need_the_learn_feature(app: Application) {
+        app.get("/api/pi/state").await.assert_status(200);
+        app.get("/api/pi/learn").await.assert_status(404);
+        app.post("/api/pi/learn/unpair").await.assert_status(404);
+    }
+
+    #[cfg(feature = "learn")]
+    #[laravel::test(app = app)]
+    async fn the_learn_route_shows_the_code(app: Application) {
+        use laravel::http::client;
+        use serde_json::json;
+
+        let _disk = laravel::storage::fake("local").unwrap();
+        let http = client::fake()
+            .with(
+                "learn.pi.meirdick.com/relay/pis/*/code",
+                json!({ "code": "KTR-482", "expires_at_ms": 4_102_444_800_000u64 }),
+            )
+            .prevent_stray_requests();
+
+        app.get("/api/pi/learn")
+            .await
+            .assert_status(200)
+            .assert_json_path("relay", "https://learn.pi.meirdick.com")
+            .assert_json_path("course_url", "https://learn.pi.meirdick.com")
+            .assert_json_path("connected", true)
+            .assert_json_path("watching", false)
+            .assert_json_path("code", "KTR-482")
+            .assert_json_path("expires_at_ms", 4_102_444_800_000u64);
+        http.assert_sent(|request| {
+            request.method() == laravel::http::Method::POST
+                && request.header("authorization").is_some_and(|value| {
+                    value.len() == "Bearer ".len() + 32 && value.starts_with("Bearer ")
+                })
+        });
     }
 }

@@ -1,6 +1,11 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import BoardScene, { type Selection } from '../components/BoardScene';
 import DeclareHint from '../components/DeclareHint';
+import DiagramCanvas, { type DiagramSelection } from '../components/DiagramCanvas';
+import DriftNotice, { drift } from '../components/DriftNotice';
+import { analyzeDiagram } from '../lib/diagram';
+import { Link } from '../lib/router';
+import { useDiagram } from '../lib/use-diagram';
 import { Layout } from '../components/Layout';
 import PiBoard, { boardViewBox } from '../components/PiBoard';
 import { RecentEvents, useAction } from '../components/ui';
@@ -48,6 +53,20 @@ export default function Board({ state, connected, setTelemetry }: Props) {
     );
     const { busy, error, run } = useAction();
     const board = boardFor(telemetry.board_model);
+    const stored = useDiagram();
+    const derived = useMemo(() => (stored.diagram ? analyzeDiagram(stored.diagram).parts : []), [stored.diagram]);
+    const mismatches = useMemo(
+        () => (stored.diagram ? drift(derived, wiring, state.devices) : []),
+        [stored.diagram, derived, wiring, state.devices],
+    );
+
+    // A diagram part selects the declared part on its pin, so the panel can use it.
+    function selectDiagramPart(sel: DiagramSelection) {
+        if (sel?.type !== 'part') return;
+        const d = derived.find((p) => p.id === sel.id);
+        const part = d && (wiring.find((p) => p.name === d.name) ?? wiring.find((p) => p.pin === d.bcm));
+        if (part) setSelection({ type: 'part', name: part.name });
+    }
 
     const byBcm = new Map(pins.map((p) => [p.bcm, p]));
     const physicalOf = (bcm: number) => header.find((h) => h.bcm === bcm)?.physical;
@@ -128,12 +147,29 @@ export default function Board({ state, connected, setTelemetry }: Props) {
 
     return (
         <Layout current="board" title="Board" telemetry={telemetry} connected={connected} wide>
+            <DriftNotice className="mb-5" mismatches={mismatches} editLink />
             <div className="grid gap-5 lg:grid-cols-12">
                 <section
                     aria-label="Board"
                     className="self-start overflow-hidden rounded-2xl ring-1 ring-zinc-800 lg:col-span-8"
                 >
-                    {wiring.length > 0 ? (
+                    {stored.diagram ? (
+                        <DiagramCanvas
+                            diagram={stored.diagram}
+                            derived={derived}
+                            label={`Wiring diagram: ${derived.map((d) => d.name).join(', ')}`}
+                            pins={pins}
+                            wiring={wiring}
+                            devices={state.devices}
+                            selection={null}
+                            onSelect={selectDiagramPart}
+                            onActivate={(id) => {
+                                const d = derived.find((p) => p.id === id);
+                                const part = d && wiring.find((p) => p.name === d.name || p.pin === d.bcm);
+                                if (part) activate(part);
+                            }}
+                        />
+                    ) : wiring.length > 0 ? (
                         <BoardScene
                             board={board}
                             pins={pins}
@@ -167,11 +203,25 @@ export default function Board({ state, connected, setTelemetry }: Props) {
                                 ? 'simulated by the mock driver. Run the app on a Pi to use real pins.'
                                 : 'live. Each pin in the header is read from the Pi.'}
                         </p>
-                        {wiring.length > 0 && (
+                        {stored.diagram ? (
                             <p>
-                                <span className="font-medium text-zinc-200">Parts:</span> drawn from the parts you
-                                declare in src/hardware.rs. The Pi cannot detect what is connected.
+                                <span className="font-medium text-zinc-200">Drawing:</span> from{' '}
+                                {stored.source === 'saved' ? 'the diagram saved on the Pi' : 'diagram.json in the app folder'}.
+                                Parts light up from their GPIO pins.{' '}
+                                <Link to="/wiring" className="text-zinc-200 underline hover:text-white">
+                                    Edit the wiring
+                                </Link>
                             </p>
+                        ) : (
+                            wiring.length > 0 && (
+                                <p>
+                                    <span className="font-medium text-zinc-200">Parts:</span> drawn from the parts you
+                                    declare in src/hardware.rs. The Pi cannot detect what is connected.{' '}
+                                    <Link to="/wiring" className="text-zinc-200 underline hover:text-white">
+                                        Draw your real wiring
+                                    </Link>
+                                </p>
+                            )
                         )}
                     </div>
                     {wiring.length === 0 && (
@@ -234,7 +284,9 @@ export default function Board({ state, connected, setTelemetry }: Props) {
                     </div>
 
                     <p className="px-1 text-xs leading-relaxed text-zinc-500">
-                        {wiring.length > 0
+                        {stored.diagram
+                            ? 'Click a part to see it here. Double-click it to use it. A wire shows a moving highlight while its pin is on.'
+                            : wiring.length > 0
                             ? 'Click a part to use it. Click a header pin to drive it directly. A wire shows a moving highlight while its part is on.'
                             : 'Click a header pin to drive it. A pin glows while it is high. Click the ACT LED to toggle it.'}
                     </p>

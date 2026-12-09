@@ -1,13 +1,26 @@
-//! `pi:deploy`: build for the Pi, copy the app, and run it as two systemd services.
+//! `pi:deploy`: build for the Pi, copy the app, and run it as systemd services:
+//! the server, the queue worker, and, with the Reverb keys, Reverb.
 
 use std::path::Path;
 
 use laravel::process::{OutputKind, Process};
 
 use crate::remote::{Remote, quote};
+use crate::reverb::ReverbKeys;
 
 /// The `.env` the first deploy writes on the Pi. Later deploys keep the Pi's `.env`.
 const ENV_TEMPLATE: &str = include_str!("../stubs/env.pi");
+
+/// Points `APP_URL` at this Pi and its `SERVER_PORT`, on every deploy, so a
+/// changed port shows in links. An `APP_URL` set by hand, such as a domain, stays.
+const APP_URL_SCRIPT: &str = r#"port="$(grep '^SERVER_PORT=' .env | cut -d= -f2)"
+url="http://$(hostname).local:${port:-8000}"
+if grep -Eq '^APP_URL=(http://[A-Za-z0-9-]+\.local(:[0-9]+)?/?)?$' .env; then
+    sed -i "s|^APP_URL=.*|APP_URL=$url|" .env
+elif ! grep -q '^APP_URL=' .env; then
+    echo "APP_URL=$url" >> .env
+fi
+"#;
 
 /// What to deploy, and where.
 #[derive(Debug, Clone)]
@@ -20,6 +33,9 @@ pub struct Plan {
     /// Folder on the Pi. Empty: `~/<app>`.
     pub dir: String,
     pub target: String,
+    /// The Reverb keys from this computer's `.env`. The deploy copies them to
+    /// the Pi, so they match the key Vite builds into the pages.
+    pub reverb: Option<ReverbKeys>,
 }
 
 impl Plan {
@@ -30,6 +46,11 @@ impl Plan {
     /// The service names: `<app>` (server) and `<app>-worker`.
     pub fn units(&self) -> (String, String) {
         (self.app.clone(), format!("{}-worker", self.app))
+    }
+
+    /// The Reverb service: `<app>-reverb`.
+    pub fn reverb_unit(&self) -> String {
+        format!("{}-reverb", self.app)
     }
 }
 
@@ -101,7 +122,7 @@ pub fn binary_name(manifest: &str) -> Option<String> {
     bin.or(package)
 }
 
-/// Copy the build, the public assets, and the views to the Pi.
+/// Copy the build, the public assets, the views, and `diagram.json` to the Pi.
 pub async fn upload(plan: &Plan, dir: &str) -> laravel::Result<()> {
     plan.remote
         .output(&format!(
@@ -109,14 +130,21 @@ pub async fn upload(plan: &Plan, dir: &str) -> laravel::Result<()> {
             d = quote(dir)
         ))
         .await?;
+    // Keep files the new build dropped: the old server and open pages may
+    // still ask for them. `install_script` removes them after the restart.
     if Path::new("public").is_dir() {
         plan.remote
-            .sync("public/", &format!("{dir}/public/"), true)
+            .sync("public/", &format!("{dir}/public/"), false)
             .await?;
     }
     if Path::new("resources/views").is_dir() {
         plan.remote
             .sync("resources/views/", &format!("{dir}/resources/views/"), true)
+            .await?;
+    }
+    if Path::new("diagram.json").is_file() {
+        plan.remote
+            .sync("diagram.json", &format!("{dir}/diagram.json"), false)
             .await?;
     }
     plan.remote
@@ -125,19 +153,75 @@ pub async fn upload(plan: &Plan, dir: &str) -> laravel::Result<()> {
     Ok(())
 }
 
+/// Every file in `public/`, relative to it, such as `build/assets/app-1.js`.
+/// `None` when the app has no `public/` folder.
+pub fn public_files(public: &Path) -> Option<Vec<String>> {
+    fn walk(dir: &Path, prefix: &str, files: &mut Vec<String>) -> std::io::Result<()> {
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
+            let name = format!("{prefix}{}", entry.file_name().to_string_lossy());
+            if entry.file_type()?.is_dir() {
+                walk(&entry.path(), &format!("{name}/"), files)?;
+            } else {
+                files.push(name);
+            }
+        }
+        Ok(())
+    }
+    let mut files = Vec::new();
+    walk(public, "", &mut files).ok()?;
+    files.sort();
+    Some(files)
+}
+
 /// The script that installs and starts the app on the Pi.
 ///
 /// It keeps the Pi's `.env`, adds an access code and trusted hosts, runs
-/// migrations, writes the two systemd units, and restarts them.
-pub fn install_script(plan: &Plan, dir: &str) -> String {
+/// migrations, writes the systemd units, and restarts them. A binary with
+/// `reverb:start` and a `.env` with `REVERB_APP_KEY` also get a Reverb unit.
+/// Once the new server runs, it removes the files in `public/` that are not
+/// in `public` (the app's own [`public_files`]).
+pub fn install_script(plan: &Plan, dir: &str, public: Option<&[String]>) -> String {
     let (server, worker) = plan.units();
+    let prune = public.map_or_else(String::new, |files| {
+        format!(
+            r#"# The new server runs: remove the public files the new build no longer has.
+if [ -d public ]; then
+    find public -type f | sed 's|^public/||' | sort > .public-now
+    sort > .public-keep <<'KEEP'
+{}
+KEEP
+    comm -23 .public-now .public-keep | while IFS= read -r file; do rm -f -- "public/$file"; done
+    rm -f .public-now .public-keep
+    find public -mindepth 1 -type d -empty -delete
+fi
+"#,
+            files.join("\n")
+        )
+    });
     let env = ENV_TEMPLATE.replace("{{APP_NAME}}", &plan.name.replace('"', ""));
+    let reverb_env = plan.reverb.as_ref().map_or_else(String::new, |keys| {
+        format!(
+            r#"sed -i '/^REVERB_\(APP_ID\|APP_KEY\|APP_SECRET\|HOST\|PORT\|SCHEME\)=/d' .env
+cat >> .env <<'ENV'
+REVERB_APP_ID={}
+REVERB_APP_KEY={}
+REVERB_APP_SECRET={}
+REVERB_HOST=127.0.0.1
+REVERB_PORT=8080
+REVERB_SCHEME=http
+ENV
+"#,
+            keys.app_id, keys.key, keys.secret
+        )
+    });
     format!(
         r#"set -euo pipefail
 dir={dir}
 app={app}
 server={server}
 worker={worker}
+reverb={reverb}
 cd "$dir"
 user="$(id -un)"
 groups=""
@@ -148,10 +232,9 @@ if [ ! -f .env ]; then
 {env}ENV
     key="base64:$(head -c 32 /dev/urandom | base64)"
     sed -i "s|^APP_KEY=.*|APP_KEY=$key|" .env
-    sed -i "s|^APP_URL=.*|APP_URL=http://$(hostname).local:8000|" .env
     echo "created .env"
 fi
-# 0.1 called it APP_ACCESS_CODE.
+{app_url}# 0.1 called it APP_ACCESS_CODE.
 sed -i 's/^APP_ACCESS_CODE=/PI_ACCESS_CODE=/' .env
 if ! grep -q '^PI_ACCESS_CODE=.' .env; then
     sed -i '/^PI_ACCESS_CODE=/d' .env
@@ -163,7 +246,9 @@ if grep -q '^TRUSTED_HOSTS=' .env; then
 else
     echo "TRUSTED_HOSTS=$ips" >> .env
 fi
-
+# Pin events broadcast inline, not as one queue job each.
+grep -q '^BROADCAST_QUEUE_CONNECTION=' .env || echo 'BROADCAST_QUEUE_CONNECTION=sync' >> .env
+{reverb_env}
 sudo -n systemctl stop "$worker" 2>/dev/null || true
 mv "$app.new" "$app"
 chmod +x "$app"
@@ -210,8 +295,37 @@ MemoryMax=100M
 WantedBy=multi-user.target
 UNIT
 
+reverb_on=""
+if grep -q '^REVERB_APP_KEY=.' .env && ./"$app" reverb:start --help >/dev/null 2>&1; then
+    sudo -n tee /etc/systemd/system/"$reverb".service >/dev/null <<UNIT
+[Unit]
+Description=$app (Laravel Pi Reverb)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=$user
+WorkingDirectory=$dir
+ExecStart=$dir/$app reverb:start
+Restart=always
+RestartSec=2
+MemoryMax=100M
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+    reverb_on=1
+elif [ -f /etc/systemd/system/"$reverb".service ]; then
+    sudo -n systemctl disable --now --quiet "$reverb" || true
+    sudo -n rm -f /etc/systemd/system/"$reverb".service
+fi
+
 sudo -n systemctl daemon-reload
 sudo -n systemctl enable --quiet "$server" "$worker"
+if [ -n "$reverb_on" ]; then
+    sudo -n systemctl enable --quiet "$reverb"
+    sudo -n systemctl restart "$reverb"
+fi
 sudo -n systemctl restart "$server"
 sleep 2
 sudo -n systemctl restart "$worker"
@@ -221,16 +335,18 @@ if ! systemctl is-active --quiet "$server"; then
     sudo -n journalctl -u "$server" -n 20 --no-pager
     exit 1
 fi
-port="$(grep '^SERVER_PORT=' .env | cut -d= -f2)"
-echo "url=http://$(hostname).local:${{port:-8000}}"
+{prune}echo "url=$(grep '^APP_URL=' .env | cut -d= -f2-)"
 echo "code=$(grep '^PI_ACCESS_CODE=' .env | cut -d= -f2)"
+echo "reverb=${{reverb_on:+$reverb}}"
 pids="$(pgrep -f "^$dir/$app" | paste -sd, -)"
 echo "memory=$( [ -n "$pids" ] && ps -o rss= -p "$pids" | awk '{{s+=$1}} END {{printf "%.0f MB", s/1024}}')"
 "#,
+        app_url = APP_URL_SCRIPT,
         dir = quote(dir),
         app = quote(&plan.app),
         server = quote(&server),
         worker = quote(&worker),
+        reverb = quote(&plan.reverb_unit()),
     )
 }
 
@@ -297,6 +413,63 @@ mod tests {
         );
     }
 
+    /// Runs the APP_URL step on an `.env` and answers its `APP_URL` line.
+    #[cfg(unix)]
+    fn app_url_after_deploy(env: &str) -> String {
+        let dir =
+            std::env::temp_dir().join(format!("pi-app-url-{}", laravel::str::uuid().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(".env"), env).unwrap();
+        let ok = std::process::Command::new("bash")
+            .args(["-c", APP_URL_SCRIPT])
+            .current_dir(&dir)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok);
+        let text = std::fs::read_to_string(dir.join(".env")).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        text.lines()
+            .find(|l| l.starts_with("APP_URL="))
+            .unwrap()
+            .to_owned()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn app_url_follows_the_server_port() {
+        let host = String::from_utf8(
+            std::process::Command::new("hostname")
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .unwrap();
+        let host = host.trim();
+        // The first deploy's .env, with the port changed by hand.
+        assert_eq!(
+            app_url_after_deploy("APP_URL=http://raspberrypi.local:8000\nSERVER_PORT=8080\n"),
+            format!("APP_URL=http://{host}.local:8080")
+        );
+        // An earlier deploy wrote port 8000; the port moved since.
+        assert_eq!(
+            app_url_after_deploy(&format!(
+                "SERVER_PORT=9000\nAPP_URL=http://{host}.local:8000\n"
+            )),
+            format!("APP_URL=http://{host}.local:9000")
+        );
+        // No SERVER_PORT: the server's default.
+        assert_eq!(
+            app_url_after_deploy("APP_URL=\n"),
+            format!("APP_URL=http://{host}.local:8000")
+        );
+        // An address set by hand stays.
+        assert_eq!(
+            app_url_after_deploy("APP_URL=https://porch.example.com\nSERVER_PORT=8080\n"),
+            "APP_URL=https://porch.example.com"
+        );
+    }
+
     #[test]
     fn the_install_script_quotes_and_names_units() {
         let plan = Plan {
@@ -305,11 +478,36 @@ mod tests {
             remote: Remote::new("pi@raspberrypi.local"),
             dir: String::new(),
             target: "aarch64-unknown-linux-gnu".into(),
+            reverb: None,
         };
-        let script = install_script(&plan, "/home/pi/laravel-pi");
+        let script = install_script(&plan, "/home/pi/laravel-pi", None);
         assert!(script.contains("dir='/home/pi/laravel-pi'"));
         assert!(script.contains("worker='laravel-pi-worker'"));
         assert!(script.contains("APP_NAME=\"Laravel Pi\""));
+        assert!(script.contains("reverb='laravel-pi-reverb'"));
+        assert!(!script.contains("REVERB_APP_SECRET="));
+
+        let with_reverb = Plan {
+            reverb: Some(ReverbKeys {
+                app_id: "pi".into(),
+                key: "the-key".into(),
+                secret: "the-secret".into(),
+            }),
+            ..plan.clone()
+        };
+        let script = install_script(&with_reverb, "/home/pi/laravel-pi", None);
+        assert!(!script.contains("public-keep"));
+
+        // Stale assets go only once the new server runs, so open pages keep working.
+        let public = ["build/assets/app-2.js".to_owned()];
+        let pruning = install_script(&plan, "/home/pi/laravel-pi", Some(&public));
+        let started = pruning.find("did not start").unwrap();
+        let pruned = pruning.find("comm -23").unwrap();
+        assert!(started < pruned);
+        assert!(pruning.contains("<<'KEEP'\nbuild/assets/app-2.js\nKEEP\n"));
+        assert!(script.contains(
+            "REVERB_APP_KEY=the-key\nREVERB_APP_SECRET=the-secret\nREVERB_HOST=127.0.0.1\n"
+        ));
         assert_eq!(
             plan.binary(),
             "target/aarch64-unknown-linux-gnu/release/laravel-pi"

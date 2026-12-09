@@ -6,6 +6,7 @@ import { Link } from '../lib/router';
 const TABS = [
     { id: 'home', to: '', label: 'Home' },
     { id: 'board', to: '/board', label: 'Board' },
+    { id: 'wiring', to: '/wiring', label: 'Wiring' },
     { id: 'workbench', to: '/workbench', label: 'Workbench' },
 ] as const;
 

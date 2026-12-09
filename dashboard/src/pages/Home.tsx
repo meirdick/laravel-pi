@@ -1,6 +1,7 @@
 import DeclareHint from '../components/DeclareHint';
 import DeviceCard from '../components/DeviceCard';
 import { Layout } from '../components/Layout';
+import LearnCard from '../components/LearnCard';
 import { Button, Card, ErrorBanner, EventFeed, MetricCard, StatusPill, useAction } from '../components/ui';
 import { api } from '../lib/api';
 import {
@@ -62,6 +63,8 @@ export default function Home({ state, connected, setTelemetry, setDeviceState }:
                         sub={`${interruptCount} ${interruptCount === 1 ? 'interrupt' : 'interrupts'} logged`}
                     />
                 </section>
+
+                <LearnCard />
 
                 <section aria-label="Parts" className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
                     <Card className="flex flex-col justify-between">

@@ -33,6 +33,7 @@ fn plan(host: Option<String>) -> laravel::Result<Plan> {
         remote: Remote::new(host),
         dir: config.dir,
         target: config.target,
+        reverb: crate::reverb::ReverbKeys::from_config(&laravel::config()),
     })
 }
 
@@ -170,7 +171,11 @@ pub async fn deploy(
     console.step("Installing services");
     let output = plan
         .remote
-        .output(&deployment::install_script(&plan, &dir))
+        .output(&deployment::install_script(
+            &plan,
+            &dir,
+            deployment::public_files(std::path::Path::new("public")).as_deref(),
+        ))
         .await?;
     let value = |key: &str| {
         output
@@ -187,7 +192,15 @@ pub async fn deploy(
             ["Open", value("url").as_str()],
             ["Dashboard", format!("{}/pi", value("url")).as_str()],
             ["Access code", value("code").as_str()],
-            ["Services", format!("{server}, {worker}").as_str()],
+            [
+                "Services",
+                [server, worker, value("reverb")]
+                    .into_iter()
+                    .filter(|unit| !unit.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+                    .as_str(),
+            ],
             ["Memory", value("memory").as_str()],
         ],
     );
@@ -530,4 +543,17 @@ pub async fn skill(console: &mut Console) -> laravel::Result<()> {
     let path = crate::install::write_skill()?;
     console.success(format!("Wrote {path}."));
     Ok(())
+}
+
+/// Create a device on one pin with on, off, and toggle, and wire it in src/hardware.rs.
+#[command("make:device")]
+pub async fn make_device(
+    /// The device type, such as Fan or DeskFan.
+    name: String,
+    /// The BCM pin it is on, such as 18.
+    #[arg(long)]
+    pin: u8,
+    console: &mut Console,
+) -> laravel::Result<()> {
+    crate::make::device(console, &name, pin)
 }

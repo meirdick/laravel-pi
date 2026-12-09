@@ -1,6 +1,6 @@
 [package]
 name = "laravel-pi"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2024"
 rust-version = "1.99"
 description = "Laravel for Rust on a Raspberry Pi: a live GPIO dashboard, an access code, deploy, Wi-Fi setup, and pi:* commands"
@@ -11,6 +11,10 @@ repository = "https://github.com/meirdick/laravel-pi"
 keywords = ["laravel", "raspberry-pi", "deploy", "wifi", "iot"]
 include = ["src/**", "stubs/**", "skills/**", "dashboard/dist/**", "Cargo.toml", "README.md", "LICENSE.md"]
 categories = ["command-line-utilities", "web-programming", "embedded"]
+
+[features]
+# The course relay: learn.pi.meirdick.com sees this Pi. See `src/learn.rs`.
+learn = []
 
 [dependencies]
 laravel-rust-gpio = "0.4"

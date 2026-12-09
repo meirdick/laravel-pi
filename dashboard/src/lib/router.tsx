@@ -1,11 +1,12 @@
 import { type AnchorHTMLAttributes, type MouseEvent, useSyncExternalStore } from 'react';
 import { config } from './config';
 
-export type Route = 'home' | 'board' | 'workbench' | 'pair' | 'not-found';
+export type Route = 'home' | 'board' | 'wiring' | 'workbench' | 'pair' | 'not-found';
 
 const ROUTES: Record<string, Route> = {
     '': 'home',
     '/board': 'board',
+    '/wiring': 'wiring',
     '/workbench': 'workbench',
     '/pair': 'pair',
 };

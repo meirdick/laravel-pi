@@ -22,7 +22,7 @@ export function onLocked(fn: LockListener): () => void {
     return () => lockListeners.delete(fn);
 }
 
-async function request<T>(method: 'GET' | 'POST', path: string, body?: unknown): Promise<T> {
+async function request<T>(method: 'GET' | 'POST' | 'DELETE', path: string, body?: unknown): Promise<T> {
     let res: Response;
     try {
         res = await fetch(`${config.api}${path}`, {
@@ -62,6 +62,7 @@ async function request<T>(method: 'GET' | 'POST', path: string, body?: unknown):
 export const api = {
     get: <T>(path: string) => request<T>('GET', path),
     post: <T = unknown>(path: string, body?: unknown) => request<T>('POST', path, body),
+    delete: <T = unknown>(path: string) => request<T>('DELETE', path),
 };
 
 export function errorMessage(err: unknown): string {

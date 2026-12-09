@@ -9,6 +9,7 @@ import Board from './pages/Board';
 import Home from './pages/Home';
 import NotFound from './pages/NotFound';
 import Pair, { PairNotNeeded } from './pages/Pair';
+import Wiring from './pages/Wiring';
 import Workbench from './pages/Workbench';
 
 function Loading() {
@@ -47,7 +48,7 @@ function App() {
     return <Dashboard route={route} />;
 }
 
-function Dashboard({ route }: { route: 'home' | 'board' | 'workbench' }) {
+function Dashboard({ route }: { route: 'home' | 'board' | 'wiring' | 'workbench' }) {
     const { status, connected, retry, setTelemetry, setDeviceState } = useDashboard();
 
     if (status.type === 'locked') return <Pair atPairRoute={false} />;
@@ -56,6 +57,7 @@ function Dashboard({ route }: { route: 'home' | 'board' | 'workbench' }) {
 
     const { state } = status;
     if (route === 'board') return <Board state={state} connected={connected} setTelemetry={setTelemetry} />;
+    if (route === 'wiring') return <Wiring state={state} connected={connected} />;
     if (route === 'workbench') return <Workbench state={state} connected={connected} />;
     return (
         <Home state={state} connected={connected} setTelemetry={setTelemetry} setDeviceState={setDeviceState} />

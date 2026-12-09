@@ -9,7 +9,12 @@ use crate::connect;
 /// `src/hardware.rs` for an app that has none.
 pub const HARDWARE_RS: &str = include_str!("../stubs/hardware.rs");
 
-const ENV_KEYS: [(&str, &str, &str); 3] = [
+const ENV_KEYS: [(&str, &str, &str); 4] = [
+    (
+        "BROADCAST_QUEUE_CONNECTION",
+        "sync",
+        "# Pin events broadcast inline, not as one queue job each.",
+    ),
     (
         "GPIO_DRIVER",
         "auto",
@@ -50,13 +55,13 @@ pub fn use_wiring(app: &str) -> AppChange {
         "GpioServiceProvider::new()",
         "GpioServiceProvider::wiring(hardware::wiring)",
     );
-    AppChange::Changed(add_hardware_import(&changed))
+    AppChange::Changed(add_import("use crate::hardware;", &changed))
 }
 
-fn add_hardware_import(app: &str) -> String {
-    const IMPORT: &str = "use crate::hardware;";
+/// Add a `use crate::..;` line to a source file, sorted among its other `use crate::` lines.
+pub fn add_import(import: &str, app: &str) -> String {
     let mut lines: Vec<&str> = app.lines().collect();
-    if lines.iter().any(|l| l.trim() == IMPORT) {
+    if lines.iter().any(|l| l.trim() == import) {
         return app.to_owned();
     }
     let crate_uses: Vec<usize> = (0..lines.len())
@@ -67,9 +72,9 @@ fn add_hardware_import(app: &str) -> String {
         let at = crate_uses
             .iter()
             .copied()
-            .find(|&i| lines[i] > IMPORT)
+            .find(|&i| lines[i] > import)
             .unwrap_or(crate_uses[crate_uses.len() - 1] + 1);
-        lines.insert(at, IMPORT);
+        lines.insert(at, import);
     } else if let Some(last) = (0..lines.len())
         .rev()
         .find(|&i| lines[i].starts_with("use "))
@@ -78,9 +83,9 @@ fn add_hardware_import(app: &str) -> String {
         let end = (last..lines.len())
             .find(|&i| lines[i].trim_end().ends_with(';'))
             .unwrap_or(last);
-        lines.splice(end + 1..end + 1, ["", IMPORT]);
+        lines.splice(end + 1..end + 1, ["", import]);
     } else {
-        lines.splice(0..0, [IMPORT, ""]);
+        lines.splice(0..0, [import, ""]);
     }
     let mut out = lines.join("\n");
     if app.ends_with('\n') {
@@ -105,8 +110,8 @@ pub fn add_env_keys(env: &str) -> String {
     format!("{head}{gap}{}\n", missing.join("\n"))
 }
 
-/// Add `pub mod hardware;` to `src/lib.rs` in sorted order, if it is missing.
-pub fn add_hardware_module(lib: &str) -> String {
+/// Add `pub mod {name};` to `src/lib.rs` in sorted order, if it is missing.
+pub fn add_module(name: &str, lib: &str) -> String {
     let module = |l: &str| {
         let l = l.trim_start();
         l.strip_prefix("pub ")
@@ -119,10 +124,10 @@ pub fn add_hardware_module(lib: &str) -> String {
     let mods: Vec<(usize, String)> = (0..lines.len())
         .filter_map(|i| Some((i, module(lines[i])?)))
         .collect();
-    if mods.iter().any(|(_, name)| name == "hardware") {
+    if mods.iter().any(|(_, module)| module == name) {
         return lib.to_owned();
     }
-    let at = match mods.iter().find(|(_, name)| name.as_str() > "hardware") {
+    let at = match mods.iter().find(|(_, module)| module.as_str() > name) {
         Some(&(mut at, _)) => {
             // Keep attributes such as #[path = ".."] on their module.
             while at > 0 && lines[at - 1].starts_with("#[") {
@@ -132,7 +137,8 @@ pub fn add_hardware_module(lib: &str) -> String {
         }
         None => mods.last().map_or(0, |(i, _)| i + 1),
     };
-    lines.insert(at, "pub mod hardware;");
+    let line = format!("pub mod {name};");
+    lines.insert(at, &line);
     let mut out = lines.join("\n");
     if lib.ends_with('\n') || lib.is_empty() {
         out.push('\n');
@@ -187,7 +193,7 @@ pub async fn run(console: &mut Console, setup_pi: Option<bool>) -> laravel::Resu
         console.success("Wrote src/hardware.rs. Declare your parts there.");
     }
     if let Ok(lib) = std::fs::read_to_string("src/lib.rs") {
-        let after = add_hardware_module(&lib);
+        let after = add_module("hardware", &lib);
         if after != lib {
             std::fs::write("src/lib.rs", after).map_err(io("src/lib.rs"))?;
             console.success("Added `pub mod hardware;` to src/lib.rs.");
@@ -354,19 +360,22 @@ pub fn configure() -> ApplicationBuilder {
     #[test]
     fn hardware_module_is_added_in_order() {
         assert_eq!(
-            add_hardware_module("pub mod app;\npub mod http;\n"),
+            add_module("hardware", "pub mod app;\npub mod http;\n"),
             "pub mod app;\npub mod hardware;\npub mod http;\n"
         );
         assert_eq!(
-            add_hardware_module("pub mod app;\n"),
+            add_module("hardware", "pub mod app;\n"),
             "pub mod app;\npub mod hardware;\n"
         );
         assert_eq!(
-            add_hardware_module("pub mod hardware;\n"),
+            add_module("hardware", "pub mod hardware;\n"),
             "pub mod hardware;\n"
         );
         assert_eq!(
-            add_hardware_module("pub mod app;\n#[path = \"x.rs\"]\npub mod zed;\n"),
+            add_module(
+                "hardware",
+                "pub mod app;\n#[path = \"x.rs\"]\npub mod zed;\n"
+            ),
             "pub mod app;\npub mod hardware;\n#[path = \"x.rs\"]\npub mod zed;\n"
         );
     }
