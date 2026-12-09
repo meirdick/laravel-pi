@@ -12,8 +12,10 @@ pub struct PiConfig {
     #[env("PI_DIR", default = "")]
     pub dir: String,
 
-    /// Rust target for the Pi. 64-bit Raspberry Pi OS: `aarch64-unknown-linux-gnu`.
-    #[env("PI_TARGET", default = "aarch64-unknown-linux-gnu")]
+    /// Rust target for the Pi. Empty: ask the Pi (64-bit Raspberry Pi OS:
+    /// `aarch64-unknown-linux-gnu`; 32-bit: `armv7-unknown-linux-gnueabihf`;
+    /// Pi Zero and Pi 1: `arm-unknown-linux-gnueabihf`).
+    #[env("PI_TARGET", default = "")]
     pub target: String,
 
     /// Code that unlocks the dashboard, the API, and the app's pages. Empty:

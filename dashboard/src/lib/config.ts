@@ -11,7 +11,7 @@ export interface PiConfig {
     /** True when this browser has the access cookie. */
     paired: boolean;
     laravelVersion: string;
-    /** Pin driver: `mock`, `rppal`, or `remote`. Telemetry also has it. */
+    /** Pin driver: `mock`, `linux`, `rppal`, or `remote`. Telemetry also has it. */
     driver: string | null;
     /** This machine's name, such as `raspberrypi`. */
     host: string;

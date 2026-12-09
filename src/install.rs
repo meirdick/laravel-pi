@@ -13,7 +13,7 @@ const ENV_KEYS: [(&str, &str, &str); 3] = [
     (
         "GPIO_DRIVER",
         "auto",
-        "# auto: real pins on a Pi, simulated pins elsewhere. Also: rppal, mock.",
+        "# auto: real pins on a Pi, simulated pins elsewhere. Also: linux, rppal, mock.",
     ),
     (
         "PI_HOST",

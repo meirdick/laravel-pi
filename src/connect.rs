@@ -197,7 +197,19 @@ pub async fn run(console: &mut Console, options: Options) -> laravel::Result<Out
         .map_err(|e| laravel::Error::msg(format!("could not write PI_HOST to .env: {e}")))?;
     console.success(format!("Saved PI_HOST={host} in .env."));
 
-    let target = laravel::config().section::<PiConfig>().target.clone();
+    let mut target = laravel::config().section::<PiConfig>().target.clone();
+    if target.trim().is_empty() {
+        match deployment::detect_target(&Remote::new(host.clone())).await {
+            Ok(found) => {
+                console.info(format!("The Pi needs the Rust target {found}."));
+                target = found;
+            }
+            Err(error) => {
+                console.warn(error.to_string());
+                return Ok(Outcome::Saved(host));
+            }
+        }
+    }
     let install = options
         .install_compiler
         .or((!options.interactive).then_some(false));
@@ -257,6 +269,7 @@ pub async fn ensure_compiler(
     install: Option<bool>,
 ) -> laravel::Result<Vec<String>> {
     if let Ok(command) = deployment::build_command(target).await {
+        ensure_target(console, target).await;
         return Ok(command);
     }
     console.warn("Building for the Pi needs cargo-zigbuild and zig.");
@@ -290,6 +303,24 @@ pub async fn ensure_compiler(
         }
     }
     deployment::build_command(target).await
+}
+
+/// Add the Rust target with rustup if it is missing. Without rustup, do nothing.
+async fn ensure_target(console: &mut Console, target: &str) {
+    let installed = std::process::Command::new("rustup")
+        .args(["target", "list", "--installed"])
+        .output();
+    let Ok(installed) = installed else { return };
+    if String::from_utf8_lossy(&installed.stdout)
+        .lines()
+        .any(|line| line.trim() == target)
+    {
+        return;
+    }
+    console.info(format!("Adding the Rust target {target}."));
+    if let Err(error) = deployment::local(&["rustup", "target", "add", target]).await {
+        console.warn(error.to_string());
+    }
 }
 
 #[cfg(test)]

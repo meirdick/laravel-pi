@@ -66,6 +66,7 @@ laravel pi:logs --follow      # the server's log (--worker for the worker)
 laravel pi:access-code        # the access code
 laravel pi:restart            # restart the services
 laravel pi:run gpio:status    # run an app command on the Pi
+laravel pi:enable i2c         # turn on I2C, SPI, 1-Wire, or PWM on the Pi
 laravel pi:ssh                # a shell in the app folder
 laravel pi:skill              # copy the agent skill to .agents/skills/
 ```
@@ -101,7 +102,7 @@ The app serves plain HTTP, so the code crosses the LAN unencrypted. Do not expos
 | --- | --- | --- |
 | `PI_HOST` | empty | SSH target, such as `ada@raspberrypi.local`. Empty: `pi:setup` (or the first `pi:deploy`) finds the Pi and saves it |
 | `PI_DIR` | `~/<app>` | App folder on the Pi |
-| `PI_TARGET` | `aarch64-unknown-linux-gnu` | Rust target for the Pi |
+| `PI_TARGET` | empty | Rust target for the Pi. Empty: `pi:setup` and `pi:deploy` ask the Pi. 64-bit OS: `aarch64-unknown-linux-gnu`; 32-bit OS: `armv7-unknown-linux-gnueabihf`; Pi Zero and Pi 1: `arm-unknown-linux-gnueabihf` |
 | `PI_ACCESS_CODE` | empty | The access code. Empty: no lock |
 | `PI_DASHBOARD` | `true` | Serve the dashboard at `/pi` |
 | `TRUSTED_HOSTS` | empty | Extra hosts to answer in production. `*` answers any host |

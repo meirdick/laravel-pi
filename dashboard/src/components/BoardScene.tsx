@@ -1,3 +1,5 @@
+import { useMemo } from 'react';
+import type { BoardInfo } from '../lib/board';
 import {
     type HeaderPin,
     type Part,
@@ -8,19 +10,22 @@ import {
     partStateLabel,
     useHeld,
 } from '../lib/gpio';
-import PiBoard, { COLOR, Hotspot, headerPos } from './PiBoard';
+import PiBoard, { COLOR, Hotspot, boardExtent, headerPos, HEADER_X0, PITCH } from './PiBoard';
 
 /**
- * The Pi Zero 2 W drawing (`PiBoard`) wired to the parts in `wiring`.
+ * The Pi drawing (`PiBoard`) wired to the parts in `wiring`.
  *
- * The Pi sits on the left. A breadboard on the right holds one glyph per part,
- * in one column for up to 4 parts and in two columns after that. A jumper
- * runs from each part to its header pin.
+ * A breadboard sits above the Pi, centered over the header. The parts stand on
+ * it side by side. Relays are a separate relay module to the right of the
+ * breadboard. Each jumper goes down from its part to a lane of its own, along
+ * the lane, then down to its header pin. The breadboard gets wider for more
+ * parts.
  */
 
 export type Selection = { type: 'act' } | { type: 'pin'; physical: number } | { type: 'part'; name: string };
 
 interface Props {
+    board: BoardInfo;
     pins: PinSnapshot[];
     header: HeaderPin[];
     telemetry: Telemetry;
@@ -42,55 +47,150 @@ const PART = {
 
 const WIRE_COLORS = ['#f08a24', '#f2cf2b', '#3b8fe0', '#3fbf6a', '#a970f0', '#e05ab5', '#4fd1c5', '#ff6b6b'];
 const WIRE_GROUND = '#26272b';
+const WIRE_POWER = '#e0393b';
 
-// Layout, in scene units. The Pi spans x 175 to 825 and y 300 to 600.
-const PI_BOTTOM = 600;
-const BB_X = 880;
-const RAIL_W = 40;
-const PAD = 14;
-const CELL_W = 180;
-const CELL_H = 130;
+// Layout, in scene units (10 per mm). Breadboard rows are offsets from its top edge.
+const SLOT = 104; // Width of one part on the breadboard.
+const BB_PAD = 34;
+const BB_MIN_W = 300;
+const BB_H = 228;
 const HOLE = 13;
+const ROW = {
+    topPlus: 14,
+    topMinus: 28,
+    upper: 48, // First of 5 rows above the center channel.
+    channel: 108,
+    lower: 124, // First of 5 rows below the center channel.
+    leg: 150, // Part legs end here.
+    jumper: 176, // Jumpers start here, in the same column as the leg.
+    plus: 196,
+    minus: 210,
+};
+const GLYPH_Y = 84; // Center of a part glyph.
+const LABEL_H = 48; // Part names above the breadboard.
 
-export function sceneLayout(count: number) {
-    const cols = count <= 4 ? 1 : 2;
-    const rows = Math.max(1, Math.ceil(count / cols));
-    const bbW = RAIL_W * 2 + PAD * 2 + cols * CELL_W;
-    const bbH = rows * CELL_H + PAD * 2;
-    const bbY = rows <= 4 ? PI_BOTTOM - bbH : 40;
-    const width = BB_X + bbW + 50;
-    const height = Math.max(640, bbY + bbH + 40);
-    const top = Math.min(bbY - 40, 200);
+// Relay module: one channel per relay part.
+const CH_W = 112;
+const MOD_GAP = 26;
+const MOD_TOP = 18; // Below the breadboard top edge.
+const MOD_H = 206;
+
+// Jumper lanes between the breadboard and the header.
+const LANE_GAP = 10;
+const LANE_LAST = 292; // Lowest lane, just above the board edge.
+const LANE_FIRST = 16; // Below the breadboard bottom edge.
+
+const HEADER_CENTER = HEADER_X0 + 9.5 * PITCH;
+
+interface HeaderWire {
+    key: string;
+    physical: number;
+    to: { x: number; y: number };
+    color: string;
+    live: boolean;
+}
+
+/** Positions of the breadboard, the relay module, and each part. */
+export function sceneLayout(wiring: Part[], laneCount: number, extent: { right: number; bottom: number }) {
+    const onBoard = wiring.filter((p) => p.kind !== 'relay');
+    const relays = wiring.filter((p) => p.kind === 'relay');
+    const bbW = Math.max(BB_MIN_W, onBoard.length * SLOT + BB_PAD * 2);
+    const bbX = Math.round(HEADER_CENTER - bbW / 2);
+    const firstLane = LANE_LAST - (laneCount - 1) * LANE_GAP;
+    const bbY = firstLane - LANE_FIRST - BB_H;
+    const modW = relays.length * CH_W + 20;
+    const modX = bbX + bbW + MOD_GAP;
+    const right = relays.length > 0 ? modX + modW : bbX + bbW;
+    const left = Math.min(120, bbX - 40);
+    const top = bbY - LABEL_H - 30;
+    const viewRight = Math.max(extent.right, right + 40);
     return {
-        cols,
-        rows,
-        bb: { x: BB_X, y: bbY, w: bbW, h: bbH },
-        main: { x: BB_X + RAIL_W + PAD, y: bbY + PAD },
-        width,
-        height,
-        viewBox: `120 ${top} ${width - 120} ${height - top}`,
-        // Hole columns of the rails: [plus, minus].
-        leftRail: [BB_X + 13, BB_X + 27],
-        rightRail: [BB_X + bbW - 13, BB_X + bbW - 27],
+        bb: { x: bbX, y: bbY, w: bbW, h: BB_H },
+        mod: relays.length > 0 ? { x: modX, y: bbY + MOD_TOP, w: modW, h: MOD_H } : null,
+        onBoard,
+        relays,
+        firstLane,
+        /** Center x of each part on the breadboard. */
+        slotX: (i: number) => bbX + BB_PAD + SLOT * i + SLOT / 2,
+        viewBox: `${left} ${top} ${viewRight - left} ${extent.bottom - top}`,
     };
 }
 
-function cellOf(index: number, layout: ReturnType<typeof sceneLayout>) {
-    const col = index % layout.cols;
-    const row = Math.floor(index / layout.cols);
-    const x = layout.main.x + col * CELL_W;
-    const y = layout.main.y + row * CELL_H;
-    const gx = x + CELL_W / 2 + 8;
-    const gy = y + 42;
-    const legY = y + 88;
-    return { col, row, x, y, gx, gy, legY };
+type Layout = ReturnType<typeof sceneLayout>;
+
+/** Path from a header pin up to its lane, along it, then up to the target. */
+function route(from: { x: number; y: number }, exitDx: number, lane: number, to: { x: number; y: number }) {
+    const x0 = from.x + exitDx;
+    const r = 6;
+    const dir = to.x >= x0 ? 1 : -1;
+    if (Math.abs(to.x - x0) < r * 2) {
+        return `M ${from.x} ${from.y} L ${x0} ${from.y - 8} L ${x0} ${lane} L ${to.x} ${lane} L ${to.x} ${to.y}`;
+    }
+    return [
+        `M ${from.x} ${from.y}`,
+        `L ${x0} ${from.y - 8}`,
+        `L ${x0} ${lane + r}`,
+        `Q ${x0} ${lane} ${x0 + dir * r} ${lane}`,
+        `L ${to.x - dir * r} ${lane}`,
+        `Q ${to.x} ${lane} ${to.x} ${lane - r}`,
+        `L ${to.x} ${to.y}`,
+    ].join(' ');
 }
 
-type Cell = ReturnType<typeof cellOf>;
+/** Odd pins (inner row) leave to the left of the pin, even pins to the right. */
+const exitDx = (physical: number) => (physical % 2 === 1 ? -4 : 4);
 
+/**
+ * Lane order, top lane first, with the fewest wire crossings. Small sets try
+ * every order. Large sets try a few sorted orders.
+ */
+function laneOrder(spans: { pin: number; to: number }[]): number[] {
+    const within = (x: number, a: number, b: number) => x > Math.min(a, b) && x < Math.max(a, b);
+    const crossings = (order: number[]) => {
+        let n = 0;
+        for (let a = 0; a < order.length; a++) {
+            for (let b = a + 1; b < order.length; b++) {
+                const hi = spans[order[a]];
+                const lo = spans[order[b]];
+                // The upper wire goes down to its pin through the lower lane.
+                if (within(hi.pin, lo.pin, lo.to)) n++;
+                // The lower wire goes up to its target through the upper lane.
+                if (within(lo.to, hi.pin, hi.to)) n++;
+            }
+        }
+        return n;
+    };
+    const ids = spans.map((_, i) => i);
+    const candidates: number[][] = [];
+    if (ids.length <= 7) {
+        const permute = (rest: number[], done: number[]) => {
+            if (rest.length === 0) candidates.push(done);
+            rest.forEach((id, i) => permute([...rest.slice(0, i), ...rest.slice(i + 1)], [...done, id]));
+        };
+        permute(ids, []);
+    } else {
+        const byTo = [...ids].sort((a, b) => spans[a].to - spans[b].to);
+        const byPin = [...ids].sort((a, b) => spans[a].pin - spans[b].pin);
+        candidates.push(byTo, [...byTo].reverse(), byPin, [...byPin].reverse());
+    }
+    let best = candidates[0];
+    let bestN = Infinity;
+    for (const order of candidates) {
+        const n = crossings(order);
+        if (n < bestN) {
+            best = order;
+            bestN = n;
+        }
+    }
+    return best;
+}
+
+type Cell = { gx: number; gy: number; legY: number };
+
+/** A jumper wire. It lets clicks through to the header pin under it. */
 function Wire({ d, color, live }: { d: string; color: string; live?: boolean }) {
     return (
-        <g>
+        <g pointerEvents="none">
             <path
                 d={d}
                 fill="none"
@@ -113,12 +213,6 @@ function Wire({ d, color, live }: { d: string; color: string; live?: boolean }) 
             )}
         </g>
     );
-}
-
-/** A jumper from a header pin up and over to a breadboard hole. */
-function jumper(from: { x: number; y: number }, to: { x: number; y: number }, index: number) {
-    const lift = 70 + (index % 6) * 14;
-    return `M ${from.x} ${from.y} C ${from.x} ${from.y - lift}, ${to.x - 170} ${to.y}, ${to.x} ${to.y}`;
 }
 
 function Socket({ x, y }: { x: number; y: number }) {
@@ -203,35 +297,6 @@ function BuzzerGlyph({ cell, sounding }: { cell: Cell; sounding: boolean }) {
     );
 }
 
-function RelayGlyph({ cell, on }: { cell: Cell; on: boolean }) {
-    const { gx, gy } = cell;
-    return (
-        <g>
-            <Legs cell={cell} from={gy + 32} />
-            <g filter="url(#drop)">
-                <rect x={gx - 54} y={gy - 30} width="108" height="62" rx="4" fill={PART.relayPcb} />
-            </g>
-            {/* Relay can */}
-            <rect x={gx - 46} y={gy - 24} width="54" height="42" rx="3" fill="#2a64d8" stroke="#1a3f8f" />
-            <text x={gx - 19} y={gy + 1} textAnchor="middle" className="fill-white/70 font-mono text-[9px]">
-                5V DC
-            </text>
-            {/* Contact: open or closed */}
-            <g stroke="#e8edf5" strokeWidth="2.5" strokeLinecap="round">
-                <circle cx={gx + 18} cy={gy - 6} r="2.5" fill="#e8edf5" />
-                <circle cx={gx + 44} cy={gy - 6} r="2.5" fill="#e8edf5" />
-                <line x1={gx + 18} y1={gy - 6} x2={gx + 42} y2={on ? gy - 6 : gy - 17} className="relay-arm" />
-            </g>
-            {/* Indicator LED */}
-            {on && <circle cx={gx + 30} cy={gy + 18} r="9" fill="#ff3a2a" filter="url(#glow)" opacity="0.9" />}
-            <rect x={gx + 25} y={gy + 14} width="11" height="8" rx="2" fill={on ? '#ff5a46' : '#5a1f1b'} />
-            {[gx - 7, gx + 7].map((x) => (
-                <rect key={x} x={x - 4} y={gy + 26} width="8" height="8" fill={COLOR.gold} stroke={COLOR.goldDark} />
-            ))}
-        </g>
-    );
-}
-
 function OutputGlyph({ cell, on }: { cell: Cell; on: boolean }) {
     const { gx, gy } = cell;
     return (
@@ -268,17 +333,48 @@ function truncate(text: string, max: number) {
     return text.length > max ? `${text.slice(0, max - 1)}…` : text;
 }
 
+/** Name and pin of a part, on the mat above it. */
+function PartLabel({ x, y, part, width }: { x: number; y: number; part: Part; width: number }) {
+    const max = Math.floor(width / 8);
+    return (
+        <g pointerEvents="none">
+            <text x={x} y={y - 22} textAnchor="middle" className="fill-[#e9f0e4] text-[13px] font-semibold">
+                {truncate(part.label || part.name, max)}
+            </text>
+            <text x={x} y={y - 7} textAnchor="middle" className="fill-[#e9f0e4]/60 font-mono text-[10px]">
+                GPIO {part.pin} · {KIND_LABEL[part.kind].toLowerCase()}
+            </text>
+        </g>
+    );
+}
+
+/** A resistor standing between two holes in one column. */
+function Resistor({ x, y1, y2 }: { x: number; y1: number; y2: number }) {
+    const mid = (y1 + y2) / 2;
+    return (
+        <g pointerEvents="none">
+            <line x1={x} y1={y1} x2={x} y2={y2} stroke={PART.leg} strokeWidth="2" />
+            <rect x={x - 5} y={mid - 11} width="10" height="22" rx="5" fill="#d9c49a" />
+            {['#c0392b', '#c0392b', '#6b3e1e', COLOR.gold].map((color, i) => (
+                <rect key={i} x={x - 5} y={mid - 8 + i * 4 + (i === 3 ? 3 : 0)} width="10" height="2.5" fill={color} />
+            ))}
+        </g>
+    );
+}
+
 function PartNode({
     part,
     pin,
-    cell,
+    gx,
+    bbY,
     selected,
     onSelect,
     onActivate,
 }: {
     part: Part;
     pin: PinSnapshot | undefined;
-    cell: Cell;
+    gx: number;
+    bbY: number;
     selected: boolean;
     onSelect: () => void;
     onActivate: () => void;
@@ -288,7 +384,7 @@ function PartNode({
     const active = useHeld(rawActive, part.kind === 'buzzer' ? 500 : part.kind === 'button' ? 300 : 0);
     const state = partStateLabel(part, active, pin).toLowerCase();
     const verb = { led: 'Toggle it', output: 'Toggle it', relay: 'Toggle it', button: 'Press it', buzzer: 'Play a chime', input: 'Show details' }[part.kind];
-    const { x, y, gx, legY } = cell;
+    const cell = { gx, gy: bbY + GLYPH_Y, legY: bbY + ROW.leg };
 
     let glyph;
     switch (part.kind) {
@@ -301,9 +397,6 @@ function PartNode({
         case 'buzzer':
             glyph = <BuzzerGlyph cell={cell} sounding={active} />;
             break;
-        case 'relay':
-            glyph = <RelayGlyph cell={cell} on={active} />;
-            break;
         case 'input':
             glyph = <InputGlyph cell={cell} on={active} />;
             break;
@@ -313,11 +406,20 @@ function PartNode({
 
     return (
         <g>
-            {/* Connected strip from the jumper hole to the signal leg */}
-            <rect x={gx - 7 - HOLE * 2 - 4} y={legY - 4} width={HOLE * 2 + 8} height="8" rx="2" fill={PART.strip} />
-            <rect x={gx + 7 - 4} y={legY - 4} width={HOLE * 2 + 8} height="8" rx="2" fill={PART.strip} />
-            <Socket x={gx - 7} y={legY} />
-            <Socket x={gx + 7} y={legY} />
+            {/* The connected column from each leg to its jumper hole */}
+            {[gx - 7, gx + 7].map((x) => (
+                <g key={x}>
+                    <rect
+                        x={x - 4}
+                        y={bbY + ROW.leg - 4}
+                        width="8"
+                        height={ROW.jumper - ROW.leg + 8}
+                        rx="2"
+                        fill={PART.strip}
+                    />
+                    <Socket x={x} y={bbY + ROW.leg} />
+                </g>
+            ))}
             <Hotspot
                 label={`${part.label}, ${KIND_LABEL[part.kind]} on GPIO ${part.pin}, ${state}. ${verb}.`}
                 selected={selected}
@@ -325,29 +427,143 @@ function PartNode({
                 onActivate={part.kind === 'input' ? undefined : onActivate}
             >
                 <rect
-                    x={x + 10}
-                    y={y + 2}
-                    width={CELL_W - 20}
-                    height={legY - y + 6}
+                    x={gx - SLOT / 2 + 4}
+                    y={bbY - LABEL_H}
+                    width={SLOT - 8}
+                    height={LABEL_H + ROW.leg + 8}
                     rx="8"
                     fill="transparent"
                     className="hotspot-ring"
                 />
                 {glyph}
             </Hotspot>
-            {/* Label plate, so the text reads over the holes */}
-            <rect x={x + 16} y={y + 97} width={CELL_W - 32} height="31" rx="4" fill={PART.breadboard} />
-            <text x={x + CELL_W / 2} y={y + 111} textAnchor="middle" className="fill-zinc-800 text-[13px] font-semibold">
-                {truncate(part.label || part.name, 22)}
+            <PartLabel x={gx} y={bbY} part={part} width={SLOT} />
+        </g>
+    );
+}
+
+/** One channel of the relay module. */
+function RelayChannel({
+    part,
+    pin,
+    x,
+    y,
+    index,
+    selected,
+    onSelect,
+    onActivate,
+}: {
+    part: Part;
+    pin: PinSnapshot | undefined;
+    x: number;
+    y: number;
+    index: number;
+    selected: boolean;
+    onSelect: () => void;
+    onActivate: () => void;
+}) {
+    const on = partActive(part, pin);
+    const state = partStateLabel(part, on, pin).toLowerCase();
+    return (
+        <Hotspot
+            label={`${part.label}, Relay on GPIO ${part.pin}, ${state}. Toggle it.`}
+            selected={selected}
+            onSelect={onSelect}
+            onActivate={onActivate}
+        >
+            <rect x={x - 6} y={y + 8} width="104" height="160" rx="6" fill="transparent" className="hotspot-ring" />
+            {/* Screw terminal */}
+            <rect x={x + 6} y={y + 12} width="80" height="22" rx="2" fill="#2a8a52" />
+            {[0, 1, 2].map((t) => (
+                <circle key={t} cx={x + 20 + t * 26} cy={y + 23} r="6" fill="#c8ccd0" stroke="#7d8388" />
+            ))}
+            {/* Relay can */}
+            <rect x={x} y={y + 42} width="92" height="76" rx="3" fill="#2a64d8" stroke="#1a3f8f" />
+            <text x={x + 46} y={y + 76} textAnchor="middle" className="fill-white/80 font-mono text-[11px]">
+                K{index + 1}
             </text>
-            <text x={x + CELL_W / 2} y={y + 124} textAnchor="middle" className="fill-zinc-600 font-mono text-[10px]">
-                GPIO {part.pin} · {KIND_LABEL[part.kind].toLowerCase()}
+            <text x={x + 46} y={y + 92} textAnchor="middle" className="fill-white/50 font-mono text-[9px]">
+                5V DC
             </text>
+            {/* Contact: open or closed */}
+            <g stroke="#e8edf5" strokeWidth="2.5" strokeLinecap="round">
+                <circle cx={x + 26} cy={y + 104} r="2.5" fill="#e8edf5" />
+                <circle cx={x + 66} cy={y + 104} r="2.5" fill="#e8edf5" />
+                <line x1={x + 26} y1={y + 104} x2={x + 64} y2={on ? y + 104 : y + 92} className="relay-arm" />
+            </g>
+            {/* Indicator LED */}
+            {on && <circle cx={x + 16} cy={y + 140} r="10" fill="#ff3a2a" filter="url(#glow)" opacity="0.9" />}
+            <rect x={x + 10} y={y + 135} width="12" height="9" rx="2" fill={on ? '#ff5a46' : '#5a1f1b'} />
+            <text x={x + 30} y={y + 144} className="fill-white/70 font-mono text-[10px]">
+                IN{index + 1}
+            </text>
+        </Hotspot>
+    );
+}
+
+function Breadboard({ bb }: { bb: Layout['bb'] }) {
+    const inner = { x: bb.x + 10, w: bb.w - 20 };
+    const holeRows = (first: number) => (
+        <rect x={inner.x} y={bb.y + first - 6} width={inner.w} height={HOLE * 5} fill="url(#bb-holes)" />
+    );
+    const rail = (plus: number, minus: number) => (
+        <g>
+            <rect x={inner.x} y={bb.y + plus - 6} width={inner.w} height={minus - plus + HOLE} fill="url(#rail-holes)" />
+            <line
+                x1={inner.x}
+                x2={inner.x + inner.w}
+                y1={bb.y + plus - 8}
+                y2={bb.y + plus - 8}
+                stroke="#d1453b"
+                strokeWidth="1.5"
+            />
+            <line
+                x1={inner.x}
+                x2={inner.x + inner.w}
+                y1={bb.y + minus + 8}
+                y2={bb.y + minus + 8}
+                stroke="#3b6fd1"
+                strokeWidth="1.5"
+            />
+            <text x={bb.x + 3} y={bb.y + plus + 4} className="fill-red-700 text-[11px] font-bold">
+                +
+            </text>
+            <text x={bb.x + 3} y={bb.y + minus + 4} className="fill-blue-700 text-[11px] font-bold">
+                −
+            </text>
+        </g>
+    );
+    return (
+        <g>
+            <defs>
+                <pattern id="bb-holes" x={inner.x} y={bb.y} width={HOLE} height={HOLE} patternUnits="userSpaceOnUse">
+                    <rect x="4" y="4" width="5" height="5" rx="1" fill={PART.hole} />
+                </pattern>
+                <pattern
+                    id="rail-holes"
+                    x={inner.x}
+                    y={bb.y + ROW.topPlus - 6}
+                    width={HOLE}
+                    height={ROW.topMinus - ROW.topPlus}
+                    patternUnits="userSpaceOnUse"
+                >
+                    <rect x="4" y="4" width="5" height="5" rx="1" fill={PART.hole} />
+                </pattern>
+            </defs>
+            <g filter="url(#drop)">
+                <rect x={bb.x} y={bb.y} width={bb.w} height={bb.h} rx="6" fill={PART.breadboard} />
+            </g>
+            {rail(ROW.topPlus, ROW.topMinus)}
+            {holeRows(ROW.upper)}
+            <rect x={bb.x + 6} y={bb.y + ROW.channel} width={bb.w - 12} height="7" rx="2" fill="#d6d0c2" />
+            {holeRows(ROW.lower)}
+            {rail(ROW.plus, ROW.minus)}
         </g>
     );
 }
 
 export default function BoardScene({
+    board,
     pins,
     header,
     telemetry,
@@ -359,31 +575,60 @@ export default function BoardScene({
 }: Props) {
     const byBcm = new Map(pins.map((p) => [p.bcm, p]));
     const physicalOf = (bcm: number) => header.find((h) => h.bcm === bcm)?.physical ?? 0;
-    const layout = sceneLayout(wiring.length);
-    const { bb } = layout;
-    const cells = wiring.map((_, i) => cellOf(i, layout));
     const isSelected = (part: Part) => selection.type === 'part' && selection.name === part.name;
+    const select = (part: Part) => () => onSelect({ type: 'part', name: part.name });
 
-    // Ground rail on each side, used by the parts in the nearest column.
-    const groundRail = (cell: Cell) =>
-        layout.cols === 2 && cell.col === 0 ? layout.leftRail[1] : layout.rightRail[1];
+    // One lane for each wire to the header: ground, 5V for relays, and each part.
+    const hasRelays = wiring.some((p) => p.kind === 'relay');
+    const wired = wiring.filter((p) => physicalOf(p.pin) > 0);
+    const laneCount = 1 + (hasRelays ? 1 : 0) + wired.length;
+    const layout = sceneLayout(wiring, laneCount, boardExtent(board.shape));
+    const { bb, mod } = layout;
 
-    const usedPhysical = new Set<number>([6, ...wiring.map((p) => physicalOf(p.pin)).filter(Boolean)]);
-    const ground = { x: layout.leftRail[1], y: bb.y + bb.h - 26 };
+    // Module input header: GND, IN1 to INn, VCC.
+    const modPin = (i: number) => ({ x: (mod?.x ?? 0) + 30 + i * 15, y: (mod?.y ?? 0) + MOD_H - 14 });
+    const relayIndex = new Map(layout.relays.map((p, i) => [p.name, i]));
+    const slotIndex = new Map(layout.onBoard.map((p, i) => [p.name, i]));
+
+    const minusY = bb.y + ROW.minus;
+    const groundPin = headerPos(6);
+    const wires: HeaderWire[] = [
+        {
+            key: 'gnd',
+            physical: 6,
+            to: { x: Math.min(Math.max(groundPin.x + 4, bb.x + 24), bb.x + bb.w - 24), y: minusY },
+            color: WIRE_GROUND,
+            live: false,
+        },
+        ...(hasRelays
+            ? [{ key: '5v', physical: 2, to: modPin(layout.relays.length + 1), color: WIRE_POWER, live: false }]
+            : []),
+        ...wired.map((part) => {
+            const snap = byBcm.get(part.pin);
+            const relay = relayIndex.get(part.name);
+            const to =
+                relay !== undefined
+                    ? modPin(relay + 1)
+                    : { x: layout.slotX(slotIndex.get(part.name) ?? 0) - 7, y: bb.y + ROW.jumper };
+            return {
+                key: part.name,
+                physical: physicalOf(part.pin),
+                to,
+                color: WIRE_COLORS[wiring.indexOf(part) % WIRE_COLORS.length],
+                live: partActive(part, snap) || Boolean(snap?.pwm),
+            };
+        }),
+    ];
+
+    const spans = wires.map((w) => ({ pin: headerPos(w.physical).x + exitDx(w.physical), to: w.to.x }));
+    const spanKey = JSON.stringify(spans);
+    // Compute the order again only when a wire moves. `spanKey` holds the spans.
+    const order = useMemo(() => laneOrder(spans), [spanKey]);
+    const laneOf = new Map(order.map((wire, lane) => [wire, layout.firstLane + lane * LANE_GAP]));
 
     const behind = (
         <>
             <defs>
-                <pattern
-                    id="bb-holes"
-                    x={layout.main.x}
-                    y={layout.main.y}
-                    width={HOLE}
-                    height={HOLE}
-                    patternUnits="userSpaceOnUse"
-                >
-                    <rect x="4" y="4" width="5" height="5" rx="1" fill={PART.hole} />
-                </pattern>
                 <radialGradient id="led-on" cx="45%" cy="40%" r="60%">
                     <stop offset="0%" stopColor="#fff2e0" />
                     <stop offset="35%" stopColor="#ff5a3c" />
@@ -395,109 +640,83 @@ export default function BoardScene({
                 </radialGradient>
             </defs>
 
-            {/* Breadboard */}
-            <g filter="url(#drop)">
-                <rect x={bb.x} y={bb.y} width={bb.w} height={bb.h} rx="6" fill={PART.breadboard} />
-            </g>
-            <rect
-                x={layout.main.x}
-                y={layout.main.y}
-                width={layout.cols * CELL_W}
-                height={bb.h - PAD * 2}
-                fill="url(#bb-holes)"
-            />
-            {[layout.leftRail, layout.rightRail].map(([plus, minus], side) => (
-                <g key={side}>
-                    {[plus, minus].map((cx) =>
-                        Array.from({ length: Math.floor((bb.h - 24) / HOLE) }, (_, i) => (
-                            <rect
-                                key={`${cx}-${i}`}
-                                x={cx - 2.5}
-                                y={bb.y + 14 + i * HOLE}
-                                width="5"
-                                height="5"
-                                rx="1"
-                                fill={PART.hole}
-                            />
-                        )),
-                    )}
-                    <line
-                        x1={plus + (side === 0 ? -7 : 7)}
-                        x2={plus + (side === 0 ? -7 : 7)}
-                        y1={bb.y + 10}
-                        y2={bb.y + bb.h - 10}
-                        stroke="#d1453b"
-                        strokeWidth="1.5"
-                    />
-                    <line
-                        x1={minus + (side === 0 ? 7 : -7)}
-                        x2={minus + (side === 0 ? 7 : -7)}
-                        y1={bb.y + 10}
-                        y2={bb.y + bb.h - 10}
-                        stroke="#3b6fd1"
-                        strokeWidth="1.5"
-                    />
-                    <text x={plus} y={bb.y + 10} textAnchor="middle" className="fill-red-700 text-[10px] font-bold">
-                        +
-                    </text>
-                    <text x={minus} y={bb.y + 10} textAnchor="middle" className="fill-blue-700 text-[10px] font-bold">
-                        −
-                    </text>
-                </g>
-            ))}
+            <Breadboard bb={bb} />
 
-            {/* Ground jumpers from each part to the nearest ground rail */}
-            {cells.map((cell, i) => {
-                const from = { x: cell.gx + 7 + HOLE * 2, y: cell.legY };
-                const railX = groundRail(cell);
-                const d =
-                    railX > from.x
-                        ? `M ${from.x} ${from.y} L ${railX} ${from.y}`
-                        : `M ${from.x} ${from.y} C ${from.x} ${from.y + 22}, ${railX + 40} ${from.y + 26}, ${railX} ${from.y + 26}`;
-                return <Wire key={`gnd-${wiring[i].name}`} d={d} color={WIRE_GROUND} />;
+            {/* Each part on the breadboard: ground from its second leg to the minus rail */}
+            {layout.onBoard.map((part, i) => {
+                const x = layout.slotX(i) + 7;
+                return part.kind === 'led' ? (
+                    <Resistor key={`gnd-${part.name}`} x={x} y1={bb.y + ROW.jumper} y2={minusY} />
+                ) : (
+                    <Wire key={`gnd-${part.name}`} d={`M ${x} ${bb.y + ROW.jumper} L ${x} ${minusY}`} color={WIRE_GROUND} />
+                );
             })}
-            {/* Bridge the two ground rails */}
-            <Wire
-                d={`M ${layout.leftRail[1]} ${bb.y + bb.h - 13} L ${layout.rightRail[1]} ${bb.y + bb.h - 13}`}
-                color={WIRE_GROUND}
-            />
-
-            {wiring.map((part, i) => (
+            {layout.onBoard.map((part, i) => (
                 <PartNode
                     key={part.name}
                     part={part}
                     pin={byBcm.get(part.pin)}
-                    cell={cells[i]}
+                    gx={layout.slotX(i)}
+                    bbY={bb.y}
                     selected={isSelected(part)}
-                    onSelect={() => onSelect({ type: 'part', name: part.name })}
+                    onSelect={select(part)}
                     onActivate={() => onActivatePart(part)}
                 />
             ))}
+
+            {mod && (
+                <>
+                    <g filter="url(#drop)">
+                        <rect x={mod.x} y={mod.y} width={mod.w} height={mod.h} rx="6" fill={PART.relayPcb} />
+                    </g>
+                    {layout.relays.map((part, i) => (
+                        <g key={part.name}>
+                            <RelayChannel
+                                part={part}
+                                pin={byBcm.get(part.pin)}
+                                x={mod.x + 20 + i * CH_W}
+                                y={mod.y}
+                                index={i}
+                                selected={isSelected(part)}
+                                onSelect={select(part)}
+                                onActivate={() => onActivatePart(part)}
+                            />
+                            <PartLabel x={mod.x + 66 + i * CH_W} y={bb.y} part={part} width={CH_W} />
+                        </g>
+                    ))}
+                    {['GND', ...layout.relays.map((_, i) => `IN${i + 1}`), 'VCC'].map((name, i) => {
+                        const { x, y } = modPin(i);
+                        return (
+                            <g key={name}>
+                                <rect x={x - 5} y={y - 5} width="10" height="10" fill={COLOR.gold} stroke={COLOR.goldDark} />
+                                <text x={x} y={y - 9} textAnchor="middle" className="fill-white/60 font-mono text-[7px]">
+                                    {name}
+                                </text>
+                            </g>
+                        );
+                    })}
+                    {/* Module ground from the minus rail */}
+                    <Wire
+                        d={`M ${bb.x + bb.w - 16} ${minusY} L ${bb.x + bb.w - 16} ${bb.y + bb.h + 7} L ${modPin(0).x} ${bb.y + bb.h + 7} L ${modPin(0).x} ${modPin(0).y}`}
+                        color={WIRE_GROUND}
+                    />
+                </>
+            )}
         </>
     );
 
     const over = (
         <>
-            {/* Ground from header pin 6 to the left ground rail */}
-            <Wire d={jumper(headerPos(6), ground, 0)} color={WIRE_GROUND} />
-            {wiring.map((part, i) => {
-                const physical = physicalOf(part.pin);
-                if (!physical) return null;
-                const snap = byBcm.get(part.pin);
-                const live = partActive(part, snap) || Boolean(snap?.pwm);
-                const cell = cells[i];
-                const to = { x: cell.gx - 7 - HOLE * 2, y: cell.legY };
-                return (
-                    <Wire
-                        key={part.name}
-                        d={jumper(headerPos(physical), to, i + 1)}
-                        color={WIRE_COLORS[i % WIRE_COLORS.length]}
-                        live={live}
-                    />
-                );
-            })}
+            {wires.map((wire, i) => (
+                <Wire
+                    key={wire.key}
+                    d={route(headerPos(wire.physical), exitDx(wire.physical), laneOf.get(i) ?? layout.firstLane, wire.to)}
+                    color={wire.color}
+                    live={wire.live}
+                />
+            ))}
             {/* Dupont housings on used pins */}
-            {[...usedPhysical].map((physical) => {
+            {[...new Set(wires.map((w) => w.physical))].map((physical) => {
                 const { x, y } = headerPos(physical);
                 return (
                     <rect
@@ -520,6 +739,7 @@ export default function BoardScene({
 
     return (
         <PiBoard
+            board={board}
             pins={pins}
             header={header}
             telemetry={telemetry}
@@ -528,10 +748,8 @@ export default function BoardScene({
             onSelectPin={(physical) => onSelect({ type: 'pin', physical })}
             onSelectAct={() => onSelect({ type: 'act' })}
             onToggleAct={onToggleAct}
-            label={`Raspberry Pi Zero 2 W wired to ${names}`}
+            label={`${board.name} wired to ${names}`}
             viewBox={layout.viewBox}
-            width={layout.width}
-            height={layout.height}
             behind={behind}
             over={over}
         />

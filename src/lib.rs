@@ -18,6 +18,7 @@
 //! laravel pi:access-code        # show the access code
 //! laravel pi:restart            # restart the services
 //! laravel pi:run gpio:status    # run an app command on the Pi
+//! laravel pi:enable i2c         # turn on I2C, SPI, 1-Wire, or PWM on the Pi
 //! laravel pi:ssh                # open a shell in the app folder
 //! ```
 //!
@@ -29,6 +30,7 @@
 //! ```
 
 pub mod access;
+pub mod buses;
 pub mod commands;
 pub mod config;
 pub mod connect;

@@ -7,7 +7,7 @@ description: The laravel-pi crate for Laravel for Rust on a Raspberry Pi. The da
 
 ## Setup
 
-- `Cargo.toml`: `laravel-pi = "0.4"` and `laravel-rust-gpio = "0.3"`.
+- `Cargo.toml`: `laravel-pi = "0.5"` and `laravel-rust-gpio = "0.4"`.
 - `src/app.rs`, after the GPIO provider:
 
 ```rust
@@ -39,6 +39,7 @@ They run on the developer's machine, in the app folder, and reach the Pi over SS
 | `pi:access-code` | Prints `PI_ACCESS_CODE` from the Pi's `.env`. |
 | `pi:restart` | Restarts the server, then the worker. |
 | `pi:run [--host] <command...>` | Runs `./<app> <command...>` in the app folder on the Pi. Returns its exit code. Use it for `gpio:*` on real pins. |
+| `pi:enable <i2c\|spi\|1-wire\|pwm> [--reboot] [--host]` | Turns the interface on with `raspi-config nonint` (PWM: adds `dtoverlay=pwm-2chan` to config.txt). Prints `already on` when nothing changes. Needs a reboot. |
 | `pi:ssh` | Interactive shell in the app folder. |
 | `pi:skill` | Copies this skill into `.agents/skills/laravel-pi/`. |
 

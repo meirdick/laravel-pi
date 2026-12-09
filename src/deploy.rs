@@ -243,6 +243,34 @@ pub async fn resolve_dir(plan: &Plan) -> laravel::Result<String> {
     Ok(format!("{}/{}", home.trim(), plan.app))
 }
 
+/// The shell line that tells [`target_for`] what the Pi runs.
+pub const ARCH_PROBE: &str = "dpkg --print-architecture 2>/dev/null; uname -m";
+
+/// The Rust target for a Pi, from the output of [`ARCH_PROBE`]:
+/// the Debian architecture (`arm64`, `armhf`), then the machine (`aarch64`, `armv7l`, `armv6l`).
+pub fn target_for(probe: &str) -> Option<&'static str> {
+    let words: Vec<&str> = probe.split_whitespace().collect();
+    let machine = words.last().copied().unwrap_or("");
+    let arch = if words.len() > 1 { words[0] } else { "" };
+    match (arch, machine) {
+        ("arm64", _) | ("", "aarch64") => Some("aarch64-unknown-linux-gnu"),
+        ("armhf", "armv6l") | ("", "armv6l") => Some("arm-unknown-linux-gnueabihf"),
+        ("armhf", _) | ("", "armv7l") => Some("armv7-unknown-linux-gnueabihf"),
+        _ => None,
+    }
+}
+
+/// Ask the Pi which Rust target fits its OS and CPU.
+pub async fn detect_target(remote: &Remote) -> laravel::Result<String> {
+    let probe = remote.output(ARCH_PROBE).await?;
+    target_for(&probe).map(str::to_owned).ok_or_else(|| {
+        laravel::Error::msg(format!(
+            "unknown CPU on the Pi ({}). Set PI_TARGET in .env, for example aarch64-unknown-linux-gnu",
+            probe.split_whitespace().collect::<Vec<_>>().join(" ")
+        ))
+    })
+}
+
 /// The shell line `pi:run` sends to the Pi: run the app binary in its folder.
 pub fn run_line(dir: &str, app: &str, command: &[String]) -> String {
     let mut line = format!("cd {} && exec ./{}", quote(dir), quote(app));
@@ -315,5 +343,50 @@ mod run_tests {
             ),
             r"cd '/srv/app' && exec ./'app' 'say' 'it'\''s on; rm -rf /'"
         );
+    }
+}
+
+#[cfg(test)]
+mod target_tests {
+    use super::target_for;
+
+    #[test]
+    fn sixty_four_bit_os_is_aarch64() {
+        assert_eq!(
+            target_for("arm64\naarch64\n"),
+            Some("aarch64-unknown-linux-gnu")
+        );
+    }
+
+    #[test]
+    fn thirty_two_bit_os_on_a_64_bit_cpu_is_armv7() {
+        assert_eq!(
+            target_for("armhf\naarch64\n"),
+            Some("armv7-unknown-linux-gnueabihf")
+        );
+        assert_eq!(
+            target_for("armhf\narmv7l\n"),
+            Some("armv7-unknown-linux-gnueabihf")
+        );
+    }
+
+    #[test]
+    fn a_pi_zero_or_pi_1_is_armv6() {
+        assert_eq!(
+            target_for("armhf\narmv6l\n"),
+            Some("arm-unknown-linux-gnueabihf")
+        );
+    }
+
+    #[test]
+    fn without_dpkg_the_machine_decides() {
+        assert_eq!(target_for("aarch64\n"), Some("aarch64-unknown-linux-gnu"));
+        assert_eq!(target_for("armv6l\n"), Some("arm-unknown-linux-gnueabihf"));
+    }
+
+    #[test]
+    fn other_cpus_are_unknown() {
+        assert_eq!(target_for("amd64\nx86_64\n"), None);
+        assert_eq!(target_for(""), None);
     }
 }

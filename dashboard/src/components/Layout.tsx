@@ -39,7 +39,7 @@ export function PageTabs({ current }: { current: TabId }) {
 /** Says where the server runs and whether its pins are real or simulated. */
 export function DriverBadge({ telemetry }: { telemetry: Telemetry }) {
     const host = config.host;
-    const real = telemetry.driver === 'rppal';
+    const real = telemetry.is_hardware;
     const label =
         telemetry.driver === 'mock'
             ? `${host} · simulated pins`

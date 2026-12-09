@@ -2,9 +2,10 @@ import { useState } from 'react';
 import BoardScene, { type Selection } from '../components/BoardScene';
 import DeclareHint from '../components/DeclareHint';
 import { Layout } from '../components/Layout';
-import PiBoard, { BOARD_VIEWBOX } from '../components/PiBoard';
+import PiBoard, { boardViewBox } from '../components/PiBoard';
 import { RecentEvents, useAction } from '../components/ui';
 import { api } from '../lib/api';
+import { boardFor } from '../lib/board';
 import {
     type Part,
     type PiState,
@@ -46,6 +47,7 @@ export default function Board({ state, connected, setTelemetry }: Props) {
         wiring.length > 0 ? { type: 'part', name: wiring[0].name } : { type: 'act' },
     );
     const { busy, error, run } = useAction();
+    const board = boardFor(telemetry.board_model);
 
     const byBcm = new Map(pins.map((p) => [p.bcm, p]));
     const physicalOf = (bcm: number) => header.find((h) => h.bcm === bcm)?.physical;
@@ -133,6 +135,7 @@ export default function Board({ state, connected, setTelemetry }: Props) {
                 >
                     {wiring.length > 0 ? (
                         <BoardScene
+                            board={board}
                             pins={pins}
                             header={header}
                             telemetry={telemetry}
@@ -144,6 +147,7 @@ export default function Board({ state, connected, setTelemetry }: Props) {
                         />
                     ) : (
                         <PiBoard
+                            board={board}
                             pins={pins}
                             header={header}
                             telemetry={telemetry}
@@ -152,8 +156,8 @@ export default function Board({ state, connected, setTelemetry }: Props) {
                             onSelectPin={(physical) => setSelection({ type: 'pin', physical })}
                             onSelectAct={() => setSelection({ type: 'act' })}
                             onToggleAct={() => void run('busy', toggleAct)}
-                            label="Raspberry Pi Zero 2 W with its 40-pin header"
-                            viewBox={BOARD_VIEWBOX}
+                            label={`${board.name} with its 40-pin header`}
+                            viewBox={boardViewBox(board.shape)}
                         />
                     )}
                     <div className="space-y-1 border-t border-zinc-800 bg-zinc-900/80 px-4 py-3 text-xs leading-relaxed text-zinc-400">

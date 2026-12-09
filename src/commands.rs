@@ -149,8 +149,11 @@ pub async fn deploy(
         }
         None => None,
     };
-    let plan = plan(host)?;
+    let mut plan = plan(host)?;
     let dir = connect(console, &plan).await?;
+    if plan.target.trim().is_empty() {
+        plan.target = deployment::detect_target(&plan.remote).await?;
+    }
     let build = connect::ensure_compiler(console, &plan.target, None).await?;
 
     if !skip_assets && std::path::Path::new("package.json").is_file() {
@@ -431,6 +434,47 @@ pub async fn restart(
         ))
         .await?;
     console.success(format!("Restarted {server} and {worker}."));
+    Ok(())
+}
+
+/// Turn on I2C, SPI, 1-Wire, or hardware PWM on the Pi. Then reboot it.
+#[command("pi:enable")]
+pub async fn enable(
+    /// `i2c`, `spi`, `1-wire`, or `pwm`.
+    interface: String,
+    /// SSH target. Default: PI_HOST.
+    #[arg(long)]
+    host: Option<String>,
+    /// Reboot the Pi after a change, without asking.
+    #[arg(long)]
+    reboot: bool,
+    console: &mut Console,
+) -> laravel::Result<()> {
+    let Some(interface) = crate::buses::Interface::parse(&interface) else {
+        return Err(laravel::Error::msg(format!(
+            "unknown interface `{interface}`. Use i2c, spi, 1-wire, or pwm"
+        )));
+    };
+    let plan = plan(host)?;
+    let out = plan.remote.output(&interface.script()).await?;
+    if out.trim().ends_with("already") {
+        console.info(format!("{} is already on.", interface.label()));
+        return Ok(());
+    }
+    console.success(format!(
+        "Turned on {}. It works after a reboot.",
+        interface.label()
+    ));
+    let now = reboot
+        || (console.is_interactive()
+            && console.confirm("Reboot the Pi now?").default(false).await?);
+    if now {
+        // The connection drops when the Pi goes down; that is expected.
+        let _ = plan.remote.output("sudo -n systemctl reboot").await;
+        console.info("The Pi is rebooting. It answers again in about a minute.");
+    } else {
+        console.info("Reboot the Pi later: `laravel pi:ssh`, then `sudo reboot`.");
+    }
     Ok(())
 }
 
