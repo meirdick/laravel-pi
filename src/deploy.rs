@@ -243,6 +243,16 @@ pub async fn resolve_dir(plan: &Plan) -> laravel::Result<String> {
     Ok(format!("{}/{}", home.trim(), plan.app))
 }
 
+/// The shell line `pi:run` sends to the Pi: run the app binary in its folder.
+pub fn run_line(dir: &str, app: &str, command: &[String]) -> String {
+    let mut line = format!("cd {} && exec ./{}", quote(dir), quote(app));
+    for part in command {
+        line.push(' ');
+        line.push_str(&quote(part));
+    }
+    line
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -275,6 +285,35 @@ mod tests {
         assert_eq!(
             plan.binary(),
             "target/aarch64-unknown-linux-gnu/release/laravel-pi"
+        );
+    }
+}
+
+#[cfg(test)]
+mod run_tests {
+    use super::run_line;
+
+    #[test]
+    fn a_command_runs_in_the_app_folder() {
+        assert_eq!(
+            run_line(
+                "/home/ada/my-app",
+                "my-app",
+                &["gpio:press".into(), "button".into()]
+            ),
+            "cd '/home/ada/my-app' && exec ./'my-app' 'gpio:press' 'button'"
+        );
+    }
+
+    #[test]
+    fn arguments_are_quoted() {
+        assert_eq!(
+            run_line(
+                "/srv/app",
+                "app",
+                &["say".into(), "it's on; rm -rf /".into()]
+            ),
+            r"cd '/srv/app' && exec ./'app' 'say' 'it'\''s on; rm -rf /'"
         );
     }
 }

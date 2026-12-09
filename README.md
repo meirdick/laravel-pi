@@ -4,10 +4,10 @@
 
 - A dashboard at `/pi`: live pins, the board with your parts and their wires, and a workbench for every header pin.
 - An access code (`PI_ACCESS_CODE`) for the dashboard and your pages.
-- `pi:*` commands: find a Pi, deploy to it, set its Wi-Fi, read its logs.
+- `pi:*` commands: install, find a Pi, deploy to it, run commands on it, set its Wi-Fi, read its logs.
 - Optional Wi-Fi setup on the Pi: a hotspot and a setup page when no network answers.
 
-Docs: https://pi.meirdick.com. For a new app, start with `npm create laravel-pi@latest my-app`.
+Docs: https://pi.meirdick.com. For a new app, start with `npx create-laravel-pi@latest my-app`.
 
 ## Install
 
@@ -15,12 +15,14 @@ Docs: https://pi.meirdick.com. For a new app, start with `npm create laravel-pi@
 cargo add laravel-pi laravel-rust-gpio
 ```
 
-In `src/app.rs`, after the GPIO provider:
+In `src/app.rs`:
 
 ```rust
-providers.add(GpioServiceProvider::wiring(hardware::wiring));
+providers.add(GpioServiceProvider::new());
 providers.add(PiServiceProvider);
 ```
+
+Then run `laravel pi:install`. It writes `src/hardware.rs`, switches the GPIO provider to `::wiring(hardware::wiring)`, adds the `PI_*` keys to `.env`, writes the agent skills, and offers `pi:setup`.
 
 Open http://localhost:8000/pi.
 
@@ -54,6 +56,7 @@ Needs a 64-bit Raspberry Pi OS with NetworkManager, SSH, and passwordless `sudo`
 ## Commands
 
 ```text
+laravel pi:install            # finish adding Laravel Pi after cargo add
 laravel pi:setup              # find the Pi, set up key login, save PI_HOST
 laravel pi:find               # find Raspberry Pis on this network
 laravel pi:deploy             # build, copy, run as two services
@@ -62,6 +65,7 @@ laravel pi:status             # services, network, memory, temperature
 laravel pi:logs --follow      # the server's log (--worker for the worker)
 laravel pi:access-code        # the access code
 laravel pi:restart            # restart the services
+laravel pi:run gpio:status    # run an app command on the Pi
 laravel pi:ssh                # a shell in the app folder
 laravel pi:skill              # copy the agent skill to .agents/skills/
 ```

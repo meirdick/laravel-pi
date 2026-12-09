@@ -28,6 +28,7 @@ They run on the developer's machine, in the app folder, and reach the Pi over SS
 
 | Command | Does |
 | --- | --- |
+| `pi:install [--pi\|--no-pi]` | After `cargo add` and the two providers (`GpioServiceProvider::new()`): writes `src/hardware.rs`, switches to `::wiring(hardware::wiring)`, adds `PI_*` to `.env`, writes skills, offers `pi:setup`. Idempotent. |
 | `pi:find` | Scans this machine's /24 network for SSH hosts. Marks Raspberry Pis. Shows if the app port is open. |
 | `pi:setup [--host] [--user] [--install-compiler\|--no-install-compiler]` | Finds the Pi, asks for the user, offers `ssh-copy-id`, saves `PI_HOST`, offers to install the cross-compiler. Skippable; stops on a Pi. |
 | `pi:deploy [host] [--skip-assets]` | With no `PI_HOST`: runs `pi:setup` first. Then: `npm run build`, cross-compile, rsync, `.env`, two systemd units, migrate, restart. Prints URL, dashboard URL, access code, memory. |
@@ -36,6 +37,7 @@ They run on the developer's machine, in the app folder, and reach the Pi over SS
 | `pi:logs [--worker] [--follow] [--lines N] [--host]` | `journalctl` for the server or the worker. |
 | `pi:access-code` | Prints `PI_ACCESS_CODE` from the Pi's `.env`. |
 | `pi:restart` | Restarts the server, then the worker. |
+| `pi:run [--host] <command...>` | Runs `./<app> <command...>` in the app folder on the Pi. Returns its exit code. Use it for `gpio:*` on real pins. |
 | `pi:ssh` | Interactive shell in the app folder. |
 | `pi:skill` | Copies this skill into `.agents/skills/laravel-pi/`. |
 

@@ -8,6 +8,7 @@
 //! - Optional Wi-Fi setup on the Pi (`PI_WIFI_SETUP=true`).
 //!
 //! ```text
+//! laravel pi:install            # finish adding Laravel Pi after cargo add
 //! laravel pi:setup              # find the Pi, set up key login, save PI_HOST
 //! laravel pi:find               # find Raspberry Pis on this network
 //! laravel pi:deploy             # build for the Pi, copy, run as two services
@@ -16,6 +17,7 @@
 //! laravel pi:logs --follow      # the server's log
 //! laravel pi:access-code        # show the access code
 //! laravel pi:restart            # restart the services
+//! laravel pi:run gpio:status    # run an app command on the Pi
 //! laravel pi:ssh                # open a shell in the app folder
 //! ```
 //!
@@ -33,6 +35,7 @@ pub mod connect;
 pub mod dashboard;
 pub mod deploy;
 pub mod find;
+pub mod install;
 pub mod remote;
 pub mod setup;
 pub mod wifi;

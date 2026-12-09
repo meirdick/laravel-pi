@@ -47,6 +47,26 @@ async fn connect(console: &mut Console, plan: &Plan) -> laravel::Result<String> 
     deployment::resolve_dir(plan).await
 }
 
+/// Finish adding Laravel Pi after `cargo add`: src/hardware.rs, src/app.rs, .env, agent skills, and the Pi.
+#[command("pi:install")]
+pub async fn install(
+    /// Run `pi:setup` at the end without asking.
+    #[arg(long)]
+    pi: bool,
+    /// Do not set up a Pi.
+    #[arg(long)]
+    no_pi: bool,
+    console: &mut Console,
+) -> laravel::Result<()> {
+    let setup_pi = match (pi, no_pi) {
+        (true, true) => return Err(laravel::Error::msg("use --pi or --no-pi, not both")),
+        (true, false) => Some(true),
+        (false, true) => Some(false),
+        (false, false) => None,
+    };
+    crate::install::run(console, setup_pi).await
+}
+
 /// Find the Pi on this network, set up key login, save PI_HOST, and check
 /// the cross-compiler. Safe to run again.
 #[command("pi:setup")]
@@ -434,13 +454,36 @@ pub async fn ssh(
     Ok(status.code().unwrap_or(1).clamp(0, 255) as u8)
 }
 
+/// Run an app command on the Pi, such as `laravel pi:run gpio:press button`.
+#[command("pi:run", trailing_var_arg = true)]
+pub async fn run(
+    /// SSH target. Default: PI_HOST.
+    #[arg(long)]
+    host: Option<String>,
+    /// The command and its arguments.
+    #[arg(required = true, allow_hyphen_values = true, num_args = 1..)]
+    command: Vec<String>,
+) -> laravel::Result<u8> {
+    let plan = plan(host)?;
+    let dir = deployment::resolve_dir(&plan).await?;
+    let mut ssh = std::process::Command::new("ssh");
+    if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+        ssh.arg("-t");
+    }
+    let status = ssh
+        .args([
+            &plan.remote.host,
+            &crate::deploy::run_line(&dir, &plan.app, &command),
+        ])
+        .status()
+        .map_err(|e| laravel::Error::msg(format!("could not start ssh: {e}")))?;
+    Ok(status.code().unwrap_or(1).clamp(0, 255) as u8)
+}
+
 /// Copy the laravel-pi agent skill into `.agents/skills/`.
 #[command("pi:skill")]
 pub async fn skill(console: &mut Console) -> laravel::Result<()> {
-    let path = ".agents/skills/laravel-pi/SKILL.md";
-    std::fs::create_dir_all(".agents/skills/laravel-pi")
-        .and_then(|()| std::fs::write(path, include_str!("../skills/laravel-pi/SKILL.md")))
-        .map_err(|e| laravel::Error::msg(format!("could not write {path}: {e}")))?;
+    let path = crate::install::write_skill()?;
     console.success(format!("Wrote {path}."));
     Ok(())
 }
