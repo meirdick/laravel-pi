@@ -7,7 +7,7 @@ description: The laravel-pi crate for Laravel for Rust on a Raspberry Pi. The da
 
 ## Setup
 
-- `Cargo.toml`: `laravel-pi = "0.2"` and `laravel-rust-gpio = "0.2"`.
+- `Cargo.toml`: `laravel-pi = "0.4"` and `laravel-rust-gpio = "0.3"`.
 - `src/app.rs`, after the GPIO provider:
 
 ```rust
@@ -18,7 +18,8 @@ providers.add(PiServiceProvider);
 The provider adds:
 
 - The dashboard: `/pi` (home), `/pi/board` (the parts and their wires), `/pi/workbench` (every header pin), `/pi/pair`. A prebuilt React app, served from `/vendor/pi/`. `PI_DASHBOARD=false` turns it off.
-- A JSON API under `/api/pi`: `GET /state`, `GET /stream` (Server-Sent Events), `POST /pins/{bcm}/toggle|write|mode|pwm|pulse|press`, `POST /onboard-led/toggle`, `/buzzer`, `/relays/{bcm}/timer`, `/all-off`, `/pair`.
+- A JSON API under `/api/pi`: `GET /state`, `GET /stream` (Server-Sent Events), `POST /pins/{bcm}/toggle|write|mode|pwm|pulse|press`, `POST /onboard-led/toggle`, `/buzzer`, `/relays/{bcm}/timer`, `/all-off`, `/pair`, `GET /devices/{name}`, `POST /devices/{name}/{action}`.
+- Device cards: the home page shows a card for each device (`pins.device(..)`, `pins.servo(..)`, `pins.temperature(..)`, and the other built-ins), after the part cards. The device's `Card` sets the controls. `GET /state` includes `devices`. `POST /devices/{name}/{action}` takes the input as the JSON body (empty body: `{}`) and returns `{name, state}`. Unknown device: 404. Unknown action or bad input: 422. Not supported on real pins: 501. Device events on `/stream` carry the new `state`.
 - The access lock: with `PI_ACCESS_CODE` set, every page and API call needs the code. Browsers enter it once at `/pi/pair` and keep a cookie. Scripts send `Authorization: Bearer <code>`. Open without the code: `/pi/pair`, `/api/pi/pair`, `/up`, `/vendor/pi/*`, `/build/*`, and the Wi-Fi setup page while the hotspot is on.
 - Trusted hosts in production: `localhost`, `*.local`, the hostname, the hotspot address, and `TRUSTED_HOSTS`.
 

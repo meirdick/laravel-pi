@@ -2,7 +2,7 @@
 
 [Laravel for Rust](https://laravel.com/rust/docs) on a Raspberry Pi:
 
-- A dashboard at `/pi`: live pins, the board with your parts and their wires, and a workbench for every header pin.
+- A dashboard at `/pi`: live pins, the board with your parts and their wires, a card for each device, and a workbench for every header pin.
 - An access code (`PI_ACCESS_CODE`) for the dashboard and your pages.
 - `pi:*` commands: install, find a Pi, deploy to it, run commands on it, set its Wi-Fi, read its logs.
 - Optional Wi-Fi setup on the Pi: a hotspot and a setup page when no network answers.
@@ -69,6 +69,25 @@ laravel pi:run gpio:status    # run an app command on the Pi
 laravel pi:ssh                # a shell in the app folder
 laravel pi:skill              # copy the agent skill to .agents/skills/
 ```
+
+## Devices
+
+The home page shows a card for each device in `src/hardware.rs`, after the part cards. The device declares its card: readings, a chart, switches, sliders, text boxes, and buttons. The card updates live.
+
+```rust
+pins.servo("arm", 12);
+pins.temperature("room", Sensor::Bme280 { address: 0x76 });
+```
+
+The JSON API for devices:
+
+| Route | Does |
+| --- | --- |
+| `GET /api/pi/state` | Includes `devices`: name, kind, label, pins, bus, card, state, and error for each device |
+| `GET /api/pi/devices/{name}` | One device, with its card and state |
+| `POST /api/pi/devices/{name}/{action}` | Runs the action. The JSON body is the input. An empty body is `{}`. Returns the new state |
+
+An unknown device gives 404. An unknown action or bad input gives 422. A device that real pins do not support yet gives 501. See the laravel-rust-gpio README for the `Device` trait.
 
 ## The access code
 

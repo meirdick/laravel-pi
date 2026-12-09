@@ -101,6 +101,7 @@ export function Card({ children, className = '' }: { children: ReactNode; classN
 function kindTone(kind: string): string {
     if (kind === 'interrupt') return 'bg-sky-500/20 text-sky-300';
     if (kind === 'pwm') return 'bg-indigo-500/20 text-indigo-300';
+    if (kind === 'device') return 'bg-amber-500/20 text-amber-300';
     return 'bg-zinc-800 text-zinc-300';
 }
 

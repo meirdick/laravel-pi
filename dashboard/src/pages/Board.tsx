@@ -107,7 +107,7 @@ export default function Board({ state, connected, setTelemetry }: Props) {
             return { title: info.name, where: `Header pin ${info.physical}`, state: info.alt, active: false, actions: [] };
         }
         const bcm = snap.bcm;
-        const user = wiring.find((p) => p.pin === bcm);
+        const user = wiring.find((p) => p.pin === bcm) ?? state.devices.find((d) => d.pins.includes(bcm));
         return {
             title: snap.label,
             where: `GPIO ${bcm}, header pin ${info.physical}. ${info.alt}${user ? `. Used by ${user.label || user.name}` : ''}`,

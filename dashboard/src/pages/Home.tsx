@@ -1,4 +1,5 @@
 import DeclareHint from '../components/DeclareHint';
+import DeviceCard from '../components/DeviceCard';
 import { Layout } from '../components/Layout';
 import { Button, Card, ErrorBanner, EventFeed, MetricCard, StatusPill, useAction } from '../components/ui';
 import { api } from '../lib/api';
@@ -21,10 +22,11 @@ interface Props {
     state: PiState;
     connected: boolean;
     setTelemetry: (telemetry: Telemetry) => void;
+    setDeviceState: (name: string, state: unknown) => void;
 }
 
-export default function Home({ state, connected, setTelemetry }: Props) {
-    const { pins, telemetry, events, wiring, header } = state;
+export default function Home({ state, connected, setTelemetry, setDeviceState }: Props) {
+    const { pins, telemetry, events, wiring, devices, header } = state;
     const { busy, error, run, clearError } = useAction();
     const byBcm = new Map(pins.map((p) => [p.bcm, p]));
     const physicalOf = (bcm: number) => header.find((h) => h.bcm === bcm)?.physical;
@@ -105,7 +107,18 @@ export default function Home({ state, connected, setTelemetry }: Props) {
                         />
                     ))}
 
-                    {wiring.length === 0 && (
+                    {devices.map((device) => (
+                        <DeviceCard
+                            key={device.name}
+                            device={device}
+                            physicalOf={physicalOf}
+                            busy={busy}
+                            run={run}
+                            onState={setDeviceState}
+                        />
+                    ))}
+
+                    {wiring.length === 0 && devices.length === 0 && (
                         <Card className="md:col-span-1 lg:col-span-2">
                             <DeclareHint />
                             <p className="mt-3 text-xs text-zinc-500">

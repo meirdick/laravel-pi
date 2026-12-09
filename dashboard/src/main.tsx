@@ -48,7 +48,7 @@ function App() {
 }
 
 function Dashboard({ route }: { route: 'home' | 'board' | 'workbench' }) {
-    const { status, connected, retry, setTelemetry } = useDashboard();
+    const { status, connected, retry, setTelemetry, setDeviceState } = useDashboard();
 
     if (status.type === 'locked') return <Pair atPairRoute={false} />;
     if (status.type === 'loading') return <Loading />;
@@ -57,7 +57,9 @@ function Dashboard({ route }: { route: 'home' | 'board' | 'workbench' }) {
     const { state } = status;
     if (route === 'board') return <Board state={state} connected={connected} setTelemetry={setTelemetry} />;
     if (route === 'workbench') return <Workbench state={state} connected={connected} />;
-    return <Home state={state} connected={connected} setTelemetry={setTelemetry} />;
+    return (
+        <Home state={state} connected={connected} setTelemetry={setTelemetry} setDeviceState={setDeviceState} />
+    );
 }
 
 const root = document.getElementById('app');

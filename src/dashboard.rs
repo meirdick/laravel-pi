@@ -1,7 +1,9 @@
 //! The dashboard at `/pi`: live pins, the board with your parts, and a pin
 //! workbench. A prebuilt React app (`dashboard/dist`), embedded in the binary.
 //!
-//! JSON API under `/api/pi`, live updates over Server-Sent Events.
+//! JSON API under `/api/pi`, live updates over Server-Sent Events. Devices
+//! (`pins.servo(..)`, `pins.device(..)`) have their own routes:
+//! `GET /api/pi/devices/{name}` and `POST /api/pi/devices/{name}/{action}`.
 
 use std::time::Duration;
 
@@ -68,6 +70,7 @@ pub async fn state(gpio: Inject<Gpio>) -> Json<Value> {
         "pins": gpio.snapshots(),
         "header": RASPBERRY_PI_HEADER.as_slice(),
         "wiring": gpio.parts(),
+        "devices": gpio.devices(),
         "telemetry": gpio.telemetry(),
         "events": gpio.recent_events(40),
     }))
@@ -212,6 +215,30 @@ pub async fn pulse(
 pub async fn press(Params(pin): Params<u8>, gpio: Inject<Gpio>) -> laravel::Result<Json<Value>> {
     gpio.simulate_press(pin)?;
     Ok(Json(json!({ "pressed": true, "pin": gpio.snapshot(pin)? })))
+}
+
+/// `GET /api/pi/devices/{name}`: one device, with its card and state.
+///
+/// When the state cannot be read, `state` is `null` and `error` tells why.
+pub async fn device(
+    Params(name): Params<String>,
+    gpio: Inject<Gpio>,
+) -> laravel::Result<Json<Value>> {
+    Ok(Json(json!({ "device": gpio.device(&name).info()? })))
+}
+
+/// `POST /api/pi/devices/{name}/{action}`: run a device action. The JSON body
+/// is the input of the action. An empty body is `{}`. Returns the new state.
+///
+/// An unknown device answers 404, an unknown action or bad input 422.
+pub async fn device_act(
+    Params((name, action)): Params<(String, String)>,
+    gpio: Inject<Gpio>,
+    request: Request,
+) -> laravel::Result<Json<Value>> {
+    let input: Value = request.parse()?;
+    let state = gpio.device(&name).act(&action, input)?;
+    Ok(Json(json!({ "name": name, "state": state })))
 }
 
 /// `POST /api/pi/onboard-led/toggle`

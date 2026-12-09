@@ -1428,7 +1428,7 @@ dependencies = [
 
 [[package]]
 name = "laravel-pi"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "laravel-rust",
  "laravel-rust-gpio",
@@ -1710,9 +1710,9 @@ dependencies = [
 
 [[package]]
 name = "laravel-rust-gpio"
-version = "0.2.1"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0756f76f6df6fc081475649068b8f4a7a32960f0bc037ed88db3a68f75a58082"
+checksum = "c1a51528afe92a8a6fa69eb8e31b755a4941fc86de8e0d5cd9e70d6fa4a9ea37"
 dependencies = [
  "laravel-rust",
  "rppal",

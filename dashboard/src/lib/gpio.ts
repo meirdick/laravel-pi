@@ -60,6 +60,8 @@ export interface GpioEvent {
     mode: PinMode | null;
     pwm: PwmState | null;
     message: string;
+    /** The new state of a device, for a `device` event. */
+    state?: unknown;
 }
 
 export type PartKind = 'led' | 'button' | 'buzzer' | 'relay' | 'input' | 'output';
@@ -73,15 +75,42 @@ export interface Part {
     active_low: boolean;
 }
 
+/** One control on a device card. A switch, slider, or text box sends `set` with `{key: value}`. */
+export type DeviceControl =
+    | { type: 'reading'; key: string; unit: string }
+    | { type: 'chart'; key: string }
+    | { type: 'switch'; key: string; label: string }
+    | { type: 'slider'; key: string; label: string; min: number; max: number; unit: string }
+    | { type: 'text'; key: string; label: string }
+    | { type: 'button'; action: string; label: string };
+
+/** A device declared in `src/hardware.rs`, such as `pins.servo("arm", 12)`. */
+export interface Device {
+    name: string;
+    kind: string;
+    label: string;
+    pins: number[];
+    /** A bus address for humans, such as "I2C 0x76". */
+    bus: string | null;
+    card: { controls: DeviceControl[] };
+    state: Record<string, unknown> | null;
+    /** Why the state could not be read. */
+    error: string | null;
+}
+
 export interface PiState {
     pins: PinSnapshot[];
     header: HeaderPin[];
     wiring: Part[];
+    devices: Device[];
     telemetry: Telemetry;
     events: GpioEvent[];
 }
 
 const MAX_EVENTS = 50;
+
+/** Wait this long after the last pin event on a device pin, then read the device again. */
+const DEVICE_REFRESH_MS = 200;
 
 export type DashboardStatus =
     | { type: 'loading' }
@@ -100,6 +129,11 @@ export function useDashboard() {
     const [connected, setConnected] = useState(false);
     const ready = status.type === 'ready';
     const alive = useRef(true);
+    // The stream handler reads the devices from here, not from a stale closure.
+    const devices = useRef<Device[]>([]);
+    useEffect(() => {
+        if (status.type === 'ready') devices.current = status.state.devices;
+    }, [status]);
 
     const load = useCallback(async () => {
         try {
@@ -107,7 +141,12 @@ export function useDashboard() {
             if (!alive.current) return;
             setStatus({
                 type: 'ready',
-                state: { ...state, wiring: state.wiring ?? [], events: (state.events ?? []).slice(0, MAX_EVENTS) },
+                state: {
+                    ...state,
+                    wiring: state.wiring ?? [],
+                    devices: state.devices ?? [],
+                    events: (state.events ?? []).slice(0, MAX_EVENTS),
+                },
             });
         } catch (err) {
             if (!alive.current) return;
@@ -140,9 +179,36 @@ export function useDashboard() {
         let source: EventSource | null = null;
         let timer: number | undefined;
         let dropped = false;
+        const refreshTimers = new Map<string, number>();
 
         const update = (fn: (state: PiState) => PiState) =>
             setStatus((prev) => (prev.type === 'ready' ? { type: 'ready', state: fn(prev.state) } : prev));
+
+        // A pin change on a device pin (all outputs off, the workbench) sends only
+        // a pin event. Read the device again, once for each burst of events.
+        const refreshDevicesOn = (pin: number) => {
+            for (const device of devices.current) {
+                if (!device.pins.includes(pin)) continue;
+                const name = device.name;
+                window.clearTimeout(refreshTimers.get(name));
+                refreshTimers.set(
+                    name,
+                    window.setTimeout(() => {
+                        refreshTimers.delete(name);
+                        api.get<{ device: Device }>(`/devices/${encodeURIComponent(name)}`)
+                            .then(({ device: fresh }) =>
+                                update((s) => ({
+                                    ...s,
+                                    devices: s.devices.map((d) => (d.name === name ? fresh : d)),
+                                })),
+                            )
+                            .catch(() => {
+                                // The next event or reload shows the device again.
+                            });
+                    }, DEVICE_REFRESH_MS),
+                );
+            }
+        };
 
         const open = () => {
             source = new EventSource(`${config.api}/stream`, { withCredentials: true });
@@ -174,8 +240,12 @@ export function useDashboard() {
                         ...s,
                         pins: data.pins ?? s.pins,
                         telemetry: data.telemetry ?? s.telemetry,
+                        devices: data.event ? applyDeviceEvent(s.devices, data.event) : s.devices,
                         events: data.event ? [data.event, ...s.events].slice(0, MAX_EVENTS) : s.events,
                     }));
+                    if (data.event && data.event.kind !== 'device' && data.event.pin !== null) {
+                        refreshDevicesOn(data.event.pin);
+                    }
                 } catch {
                     // Ignore a malformed frame.
                 }
@@ -193,6 +263,7 @@ export function useDashboard() {
         open();
         return () => {
             window.clearTimeout(timer);
+            refreshTimers.forEach((id) => window.clearTimeout(id));
             source?.close();
             setConnected(false);
         };
@@ -202,7 +273,29 @@ export function useDashboard() {
         setStatus((prev) => (prev.type === 'ready' ? { type: 'ready', state: { ...prev.state, telemetry } } : prev));
     }, []);
 
-    return { status, connected, retry, setTelemetry };
+    /** Show the state that an action returned, before its event comes. */
+    const setDeviceState = useCallback((name: string, state: unknown) => {
+        setStatus((prev) =>
+            prev.type === 'ready'
+                ? { type: 'ready', state: { ...prev.state, devices: withDeviceState(prev.state.devices, name, state) } }
+                : prev,
+        );
+    }, []);
+
+    return { status, connected, retry, setTelemetry, setDeviceState };
+}
+
+function withDeviceState(devices: Device[], name: string, state: unknown): Device[] {
+    if (!state || typeof state !== 'object') return devices;
+    return devices.map((d) =>
+        d.name === name ? { ...d, state: state as Record<string, unknown>, error: null } : d,
+    );
+}
+
+/** A `device` event carries the new state of the device. */
+function applyDeviceEvent(devices: Device[], event: GpioEvent): Device[] {
+    if (event.kind !== 'device' || !event.name) return devices;
+    return withDeviceState(devices, event.name, event.state);
 }
 
 /* Part state */

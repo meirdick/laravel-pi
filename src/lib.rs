@@ -92,6 +92,8 @@ impl ServiceProvider for PiServiceProvider {
                 route.post("/pi/onboard-led/toggle", onboard_led);
                 route.post("/pi/buzzer", buzzer);
                 route.post("/pi/relays/{pin}/timer", relay_timer);
+                route.get("/pi/devices/{name}", device);
+                route.post("/pi/devices/{name}/{action}", device_act);
                 route.post("/pi/all-off", all_off);
             });
         }
