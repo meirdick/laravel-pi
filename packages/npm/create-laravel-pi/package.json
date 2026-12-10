@@ -36,7 +36,7 @@
     "scripts": {
         "sync": "node scripts/sync-templates.mjs",
         "prepack": "node scripts/sync-templates.mjs",
-        "test": "node --test test/"
+        "test": "node --test test/*.test.js"
     },
     "dependencies": {
         "@clack/prompts": "^1.9.0"
