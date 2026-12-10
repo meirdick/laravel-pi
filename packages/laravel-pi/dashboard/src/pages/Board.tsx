@@ -54,10 +54,14 @@ export default function Board({ state, connected, setTelemetry }: Props) {
     const { busy, error, run } = useAction();
     const board = boardFor(telemetry.board_model);
     const stored = useDiagram();
-    const derived = useMemo(() => (stored.diagram ? analyzeDiagram(stored.diagram).parts : []), [stored.diagram]);
+    // While a course lesson is open, the Board shows its drawing, unless the learner picks their own.
+    const [mine, setMine] = useState(false);
+    const lesson = stored.lesson?.diagram && !mine ? stored.lesson : null;
+    const shown = lesson?.diagram ?? stored.diagram;
+    const derived = useMemo(() => (shown ? analyzeDiagram(shown).parts : []), [shown]);
     const mismatches = useMemo(
-        () => (stored.diagram ? drift(derived, wiring, state.devices) : []),
-        [stored.diagram, derived, wiring, state.devices],
+        () => (shown ? drift(derived, wiring, state.devices) : []),
+        [shown, derived, wiring, state.devices],
     );
 
     // A diagram part selects the declared part on its pin, so the panel can use it.
@@ -147,15 +151,33 @@ export default function Board({ state, connected, setTelemetry }: Props) {
 
     return (
         <Layout current="board" title="Board" telemetry={telemetry} connected={connected} wide>
-            <DriftNotice className="mb-5" mismatches={mismatches} editLink />
+            {stored.lesson?.diagram && (
+                <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-sky-500/30 bg-sky-500/10 px-4 py-3 text-sm text-sky-100">
+                    <p>
+                        {lesson ? 'Showing the wiring for ' : 'The course has '}
+                        <a href={stored.lesson.url} target="_blank" rel="noreferrer" className="font-semibold underline">
+                            {stored.lesson.title}
+                        </a>
+                        {lesson ? ', the lesson open in the course.' : ' open.'}
+                    </p>
+                    <button
+                        type="button"
+                        onClick={() => setMine(!mine)}
+                        className="rounded-lg border border-sky-400/40 px-3 py-1.5 text-xs font-medium hover:bg-sky-500/20"
+                    >
+                        {lesson ? 'Show my saved drawing' : "Show the lesson's drawing"}
+                    </button>
+                </div>
+            )}
+            <DriftNotice className="mb-5" mismatches={mismatches} editLink={!lesson} />
             <div className="grid gap-5 lg:grid-cols-12">
                 <section
                     aria-label="Board"
                     className="self-start overflow-hidden rounded-2xl ring-1 ring-zinc-800 lg:col-span-8"
                 >
-                    {stored.diagram ? (
+                    {shown ? (
                         <DiagramCanvas
-                            diagram={stored.diagram}
+                            diagram={shown}
                             derived={derived}
                             label={`Wiring diagram: ${derived.map((d) => d.name).join(', ')}`}
                             pins={pins}
@@ -203,10 +225,15 @@ export default function Board({ state, connected, setTelemetry }: Props) {
                                 ? 'simulated by the mock driver. Run the app on a Pi to use real pins.'
                                 : 'live. Each pin in the header is read from the Pi.'}
                         </p>
-                        {stored.diagram ? (
+                        {shown ? (
                             <p>
                                 <span className="font-medium text-zinc-200">Drawing:</span> from{' '}
-                                {stored.source === 'saved' ? 'the diagram saved on the Pi' : 'diagram.json in the app folder'}.
+                                {lesson
+                                    ? `the course lesson "${lesson.title}"`
+                                    : stored.source === 'saved'
+                                      ? 'the diagram saved on the Pi'
+                                      : 'diagram.json in the app folder'}
+                                .
                                 Parts light up from their GPIO pins.{' '}
                                 <Link to="/wiring" className="text-zinc-200 underline hover:text-white">
                                     Edit the wiring
@@ -284,7 +311,7 @@ export default function Board({ state, connected, setTelemetry }: Props) {
                     </div>
 
                     <p className="px-1 text-xs leading-relaxed text-zinc-500">
-                        {stored.diagram
+                        {shown
                             ? 'Click a part to see it here. Double-click it to use it. A wire shows a moving highlight while its pin is on.'
                             : wiring.length > 0
                             ? 'Click a part to use it. Click a header pin to drive it directly. A wire shows a moving highlight while its part is on.'

@@ -368,6 +368,7 @@ export default function Wiring({ state, connected }: Props) {
                             derived={analysis.parts}
                             label="Wiring editor"
                             edit
+                            bin
                             selection={selection}
                             onSelect={setSelection}
                             onChange={change}
@@ -375,8 +376,8 @@ export default function Wiring({ state, connected }: Props) {
                         />
                         <p className="border-t border-zinc-800 bg-zinc-900/80 px-4 py-2.5 text-xs leading-relaxed text-zinc-400">
                             Drag a part onto the breadboard: its legs drop into the holes. Click a pin, then another pin, to
-                            draw a wire (Esc cancels). Select a part or a wire and press Delete to remove it, or R to rotate a
-                            part.
+                            draw a wire (Esc cancels). To remove a part, drag it onto the bin, or select it and press Delete.
+                            R rotates a part.
                         </p>
                     </section>
                 </div>

@@ -5,15 +5,17 @@ import {
     type Diagram,
     type DiagramPart,
     type Point,
-    buildNets,
     partBox,
     partPins,
     pinPoint,
     splitRef,
 } from '../lib/diagram';
-import { BREADBOARDS, type PartState, partDef, partDefs, r2 } from '../lib/diagram-parts';
+import { BREADBOARDS, partDef, partDefs, r2 } from '../lib/diagram-parts';
 import { DIAGRAM_CSS, diagramBounds, renderLabels, renderPart, renderWire, wirePath } from '../lib/diagram-svg';
-import { type Device, type Part, type PinSnapshot, partActive } from '../lib/gpio';
+import { liveStates, liveWires } from '../lib/diagram-live';
+import type { Device, Part, PinSnapshot } from '../lib/gpio';
+
+export { liveStates, liveWires };
 
 /**
  * A wiring diagram on the page.
@@ -43,61 +45,11 @@ interface Props {
     onChange?: (diagram: Diagram, coalesce?: boolean) => void;
     /** The color for a new wire from this pin. */
     wireColor?: (from: string) => string;
+    /** In edit mode, show a bin while a part is dragged. Dropping the part on it removes it and its wires. */
+    bin?: boolean;
 }
 
 const SNAP = 5;
-
-/** Live state of each diagram part, from its pin. */
-export function liveStates(
-    derived: DerivedPart[],
-    pins: PinSnapshot[],
-    wiring: Part[],
-    devices: Device[],
-): Record<string, PartState> {
-    const byBcm = new Map(pins.map((p) => [p.bcm, p]));
-    const states: Record<string, PartState> = {};
-    for (const d of derived) {
-        const device = devices.find((x) => x.name === d.name);
-        if (d.kind === 'servo') {
-            const angle = device?.state?.angle;
-            states[d.id] = { angle: typeof angle === 'number' ? angle : 90 };
-            continue;
-        }
-        if (d.kind === 'display') {
-            const text = device?.state?.text;
-            states[d.id] = typeof text === 'string' ? { text } : {};
-            continue;
-        }
-        if (d.bcm === null) continue;
-        const pin = byBcm.get(d.bcm);
-        const declared = wiring.find((p) => p.pin === d.bcm);
-        if (declared) {
-            states[d.id] = { on: partActive(declared, pin) };
-        } else if (pin) {
-            const kind = d.kind === 'dimmer' ? 'led' : d.kind === 'temperature' ? 'output' : d.kind;
-            states[d.id] = {
-                on: partActive({ name: d.name, pin: d.bcm, kind, label: d.name, active_low: d.kind === 'relay' }, pin),
-            };
-        }
-        if (pin?.pwm && (d.kind === 'dimmer' || d.kind === 'buzzer')) states[d.id] = { on: true };
-    }
-    return states;
-}
-
-/** The wires that carry a GPIO pin that is high or running PWM. */
-export function liveWires(diagram: Diagram, pins: PinSnapshot[]): Set<number> {
-    const pi = diagram.parts.find((p) => p.type === 'board-raspberry-pi');
-    if (!pi) return new Set();
-    const nets = buildNets(diagram);
-    const hot = new Set(
-        pins.filter((p) => p.mode !== 'input' && (p.level === 'high' || p.pwm)).map((p) => nets.of(`${pi.id}:GPIO${p.bcm}`)),
-    );
-    const live = new Set<number>();
-    diagram.connections.forEach(([from], i) => {
-        if (hot.has(nets.of(from))) live.add(i);
-    });
-    return live;
-}
 
 /** Move a part so the first of its pins near a breadboard hole sits in it. */
 function snapToHoles(diagram: Diagram, part: DiagramPart): DiagramPart {
@@ -151,6 +103,7 @@ export default function DiagramCanvas({
     onActivate,
     onChange,
     wireColor,
+    bin = false,
 }: Props) {
     const svgRef = useRef<SVGSVGElement>(null);
     const [drag, setDrag] = useState<{ id: string; start: Point; left: number; top: number; moved: boolean } | null>(
@@ -158,6 +111,12 @@ export default function DiagramCanvas({
     );
     const [pending, setPending] = useState<{ from: string; at: Point } | null>(null);
     const [pointer, setPointer] = useState<Point | null>(null);
+    const binRef = useRef<HTMLDivElement>(null);
+    const [overBin, setOverBin] = useState(false);
+    const onBin = (e: { clientX: number; clientY: number }) => {
+        const r = binRef.current?.getBoundingClientRect();
+        return Boolean(r && e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom);
+    };
     const [hoverPin, setHoverPin] = useState<string | null>(null);
 
     // Keep the view still while a part moves; fit it again when the drag ends.
@@ -236,9 +195,25 @@ export default function DiagramCanvas({
         );
         if (!drag.moved) setDrag({ ...drag, moved: true });
         onChange({ ...diagram, parts }, drag.moved);
+        if (bin) setOverBin(onBin(e));
     }
 
-    function onPointerUp() {
+    function onPointerUp(e: ReactPointerEvent<SVGSVGElement>) {
+        // Dropped on the bin: remove the part and its wires, in the same undo step as the drag.
+        if (bin && drag?.moved && onChange && onBin(e)) {
+            onChange(
+                {
+                    ...diagram,
+                    parts: diagram.parts.filter((p) => p.id !== drag.id),
+                    connections: diagram.connections.filter(
+                        ([a, b]) => splitRef(a)[0] !== drag.id && splitRef(b)[0] !== drag.id,
+                    ),
+                },
+                true,
+            );
+            onSelect?.(null);
+        }
+        setOverBin(false);
         setDrag(null);
     }
 
@@ -280,7 +255,7 @@ export default function DiagramCanvas({
     const selectedWire = selection?.type === 'wire' ? diagram.connections[selection.index] : undefined;
     const hover = hoverPin ? pinTargets.find((p) => p.ref === hoverPin) : undefined;
 
-    return (
+    const svg = (
         <svg
             ref={svgRef}
             viewBox={`${r2(box.x)} ${r2(box.y)} ${r2(box.w)} ${r2(box.h)}`}
@@ -384,5 +359,25 @@ export default function DiagramCanvas({
                 </g>
             )}
         </svg>
+    );
+    if (!bin) return svg;
+    return (
+        <div className="relative">
+            {svg}
+            {drag?.moved && (
+                <div
+                    ref={binRef}
+                    aria-hidden="true"
+                    className={`pointer-events-none fixed bottom-6 left-1/2 z-50 flex -translate-x-1/2 items-center gap-2 rounded-xl border-2 border-dashed px-4 py-3 text-sm font-medium transition ${
+                        overBin ? 'scale-110 border-red-400 bg-red-500/30 text-red-100' : 'border-zinc-500 bg-zinc-900/85 text-zinc-300'
+                    }`}
+                >
+                    <svg viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14M10 10v7M14 10v7" />
+                    </svg>
+                    {overBin ? 'Let go to remove it' : 'Drop here to remove'}
+                </div>
+            )}
+        </div>
     );
 }

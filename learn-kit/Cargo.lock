@@ -1788,7 +1788,7 @@ dependencies = [
 
 [[package]]
 name = "laravel-pi"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "laravel-rust",
  "laravel-rust-gpio",

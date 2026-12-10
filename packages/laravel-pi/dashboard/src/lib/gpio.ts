@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, ApiError, errorMessage, onLocked } from './api';
 import { config, needsPairing } from './config';
+import { partActive } from './diagram-live';
+
+export { partActive };
 
 export type PinMode = 'input' | 'output' | 'pwm';
 export type Level = 'low' | 'high';
@@ -309,22 +312,6 @@ export const KIND_LABEL: Record<PartKind, string> = {
     output: 'Output',
 };
 
-/** True when the part is on: LED lit, relay engaged, button pressed, buzzer sounding. */
-export function partActive(part: Part, pin: PinSnapshot | undefined): boolean {
-    if (!pin) return false;
-    switch (part.kind) {
-        case 'buzzer':
-            return pin.pwm !== null || (pin.level === 'high') !== part.active_low;
-        case 'button':
-        case 'input': {
-            // A pull-up input reads low when pressed.
-            const activeLow = pin.pull === 'up' ? true : pin.pull === 'down' ? false : part.active_low;
-            return (pin.level === 'low') === activeLow;
-        }
-        default:
-            return pin.mode !== 'input' && (pin.level === 'high') !== part.active_low;
-    }
-}
 
 export function partStateLabel(part: Part, active: boolean, pin?: PinSnapshot): string {
     switch (part.kind) {

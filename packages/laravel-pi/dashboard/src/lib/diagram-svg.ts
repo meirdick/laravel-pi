@@ -41,6 +41,7 @@ export const DIAGRAM_CSS = `
 .dg-pin-dark{font:5.5px ui-monospace,monospace;fill:#ffffffcc}
 .dg-label-on-dark{font:600 8px ui-monospace,monospace;fill:#ffffffd9}
 .dg-label-small{font:5.5px ui-monospace,monospace;fill:#ffffffb3}
+.dg-polarity{font:800 13px ui-sans-serif,system-ui,sans-serif;paint-order:stroke;stroke:#fff;stroke-width:3px;stroke-linejoin:round}
 .dg-oled{font:8px ui-monospace,monospace;fill:#7fd3ff}
 .dg-name{font:600 9px ui-sans-serif,system-ui,sans-serif;fill:#fff;stroke:#14261dd9;stroke-width:3px;paint-order:stroke;stroke-linejoin:round}
 .dg-buzz{transform-box:fill-box;transform-origin:center;animation:dg-buzz 1s ease-out infinite}

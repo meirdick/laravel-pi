@@ -16,7 +16,7 @@ This is a Laravel Pi app: a Laravel for Rust application that drives Raspberry P
 - `database/migrations/` — SQL migrations (cache, jobs, workflows).
 - `resources/js/pages/` — Inertia React page components.
 - The dashboard (`/pi`), the access code (`PI_ACCESS_CODE`), trusted hosts, and `pi:*` commands come from the `laravel-pi` crate. Pins, parts, and `gpio:*` commands come from `laravel-rust-gpio`.
-- The course connection: `laravel-pi` with the `learn` feature (Cargo.toml). The welcome page and the dashboard show a code for https://learn.pi.meirdick.com; the course then reads the parts, pins, events and recent errors through a relay. It can send a diagram (the Learn card offers it), progress, and try-it presses and switches; those change pins only with pretend pins, or on a real Pi after "Let lessons use my parts" on the Learn card. `PI_LEARN=false` turns it off. Lessons rename and remove parts, so pages must not assume `status_led` exists.
+- The course connection: `laravel-pi` with the `learn` feature (Cargo.toml). The welcome page and the dashboard show a code for https://learn.pi.meirdick.com; the course then reads the parts, pins, events and recent errors through a relay. It can send a diagram (the Learn card offers it), the open lesson (the Board page shows its drawing), progress, try-it presses and switches, and lesson commands to run (the app's own commands and `gpio:*`, never `pi:*`); presses, switches and commands work only with pretend pins, or on a real Pi after "Let lessons use my parts" on the Learn card. `PI_LEARN=false` turns it off. Lessons rename and remove parts, so pages must not assume `status_led` exists.
 - `tests/` — Feature tests (`#[laravel::test]`). Tests force `GPIO_DRIVER=mock`.
 
 ## Commands

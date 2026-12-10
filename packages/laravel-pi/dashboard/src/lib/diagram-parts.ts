@@ -363,9 +363,15 @@ const LED_COLORS: Record<string, [string, string]> = {
 function drawLed({ attrs, state, uid }: DrawContext): string {
     const [lit, dark] = LED_COLORS[str(attrs.color, 'red').toLowerCase()] ?? LED_COLORS.red;
     const on = Boolean(state.on);
+    // The long leg is plus (the anode), the short leg minus (the cathode). Mark both, so the drawing shows which way round it goes.
+    const [a, c] = attrs.flip ? [15, 25] : [25, 15];
+    const side = (x: number) => (x > 20 ? x + 8 : x - 8);
     return `
-<path d="M 25 34 L 25 38 L 25 42" stroke="#a7adb4" stroke-width="2" fill="none"/>
-<path d="M 15 34 L 15 42" stroke="#a7adb4" stroke-width="2" fill="none"/>
+<path d="M ${a} 34 L ${a} 37 L ${a + (a > 20 ? 2 : -2)} 38.5 L ${a} 40 L ${a} 42" stroke="#a7adb4" stroke-width="2" fill="none"/>
+<path d="M ${c} 34 L ${c} 42" stroke="#a7adb4" stroke-width="2" fill="none"/>
+<path d="M ${c > 20 ? 31.5 : 8.5} 28 L ${c > 20 ? 31.5 : 8.5} 34.5" stroke="#00000066" stroke-width="1.4"/>
+<text x="${side(a)}" y="44" text-anchor="middle" class="dg-polarity" fill="#d22f2f">+</text>
+<text x="${side(c)}" y="44" text-anchor="middle" class="dg-polarity" fill="#2a5bd7">−</text>
 ${on ? `<circle cx="20" cy="17" r="22" fill="${lit}" opacity=".55" filter="url(#${uid}-glow)"/>` : ''}
 <rect x="6.5" y="28" width="27" height="6.5" rx="1.5" fill="${on ? lit : dark}" opacity=".95"/>
 <path d="M 8.5 29 L 8.5 12 A 11.5 11.5 0 0 1 31.5 12 L 31.5 29 Z" fill="${on ? lit : dark}" opacity="${on ? 1 : 0.92}"/>

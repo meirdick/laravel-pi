@@ -56,17 +56,22 @@ fn check(diagram: &Value) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// `GET /api/pi/diagram`: `{ diagram, source, app }`. `diagram` is the one to
+/// `GET /api/pi/diagram`: `{ diagram, source, app, lesson }`. `diagram` is the one to
 /// show: the saved one, else the app's. `source` is `saved`, `app`, or `null`.
 /// `app` is the app's `diagram.json`, so the page can say when the two differ.
+/// `lesson` is the course lesson open now, `{ title, url, diagram }`, or `null`.
 pub async fn show() -> laravel::Result<Json<Value>> {
     let app = app_diagram();
     let (diagram, source) = match saved_diagram().await? {
         Some(saved) => (Some(saved), Some("saved")),
         None => (app.clone(), app.as_ref().map(|_| "app")),
     };
+    #[cfg(feature = "learn")]
+    let lesson = crate::learn::open_lesson();
+    #[cfg(not(feature = "learn"))]
+    let lesson: Option<Value> = None;
     Ok(Json(
-        json!({ "diagram": diagram, "source": source, "app": app }),
+        json!({ "diagram": diagram, "source": source, "app": app, "lesson": lesson }),
     ))
 }
 

@@ -8,9 +8,12 @@
 //!
 //! The relay answers each update with messages from the course: a lesson's
 //! wiring diagram (kept as an offer until the learner uses it on the
-//! dashboard), the learner's progress, and try-it presses and switches. Those
-//! only change pins with pretend pins, or on a real Pi after the learner allows
-//! it on the dashboard. The last few logged errors go to the course too, so its
+//! dashboard), the open lesson (its drawing shows on the Board page while the
+//! lesson is open), the learner's progress, try-it presses and switches, and
+//! lesson commands to run, such as `blink 5`. Presses, switches and commands
+//! only run with pretend pins, or on a real Pi after the learner allows it on
+//! the dashboard. While a lesson page is watching, the Pi also keeps a listen
+//! request open at the relay, so those arrive at once. The last few logged errors go to the course too, so its
 //! helper can explain them.
 //!
 //! - `GET /api/pi/learn`: the code, the course link, whether a lesson is
@@ -65,6 +68,25 @@ const CONTROL_FILE: &str = "pi/course-control.json";
 const MAX_PROGRESS_BYTES: usize = 64 * 1024;
 /// The most recent errors kept for the course.
 const MAX_ERRORS: usize = 5;
+/// How long a listen request may wait. The relay answers within 25 seconds.
+const LISTEN_TIMEOUT: Duration = Duration::from_secs(35);
+/// How long a lesson command may run before it is stopped.
+const RUN_TIMEOUT: Duration = Duration::from_secs(60);
+/// The newest lesson commands kept for the course, with their output.
+const MAX_RUNS: usize = 5;
+/// The end of a command's output kept for the course.
+const MAX_OUTPUT: usize = 4000;
+/// Commands a lesson may not run: they serve, change the database, or reach the Pi from a computer.
+const NOT_FROM_LESSONS: &[&str] = &[
+    "serve",
+    "migrate",
+    "help",
+    "list",
+    "tinker",
+    "test",
+    "gpio:watch",
+    "gpio:skill",
+];
 
 /// Settings for the course connection, from `.env`. Separate from
 /// [`PiConfig`](crate::PiConfig), so apps without the feature see no change.
@@ -217,12 +239,21 @@ async fn relay(
     action: &str,
     body: Option<Value>,
 ) -> laravel::Result<client::Response> {
+    relay_within(pi, action, body, REQUEST_TIMEOUT).await
+}
+
+async fn relay_within(
+    pi: &LearnConfig,
+    action: &str,
+    body: Option<Value>,
+    timeout: Duration,
+) -> laravel::Result<client::Response> {
     let identity = identity().await?;
     let url = format!("{}/relay/pis/{}/{action}", pi.relay_url(), identity.id);
     let mut request = client::post(url)
         .token(&identity.secret)
         .accept_json()
-        .timeout(REQUEST_TIMEOUT);
+        .timeout(timeout);
     if let Some(body) = body {
         request = request.json(body);
     }
@@ -446,6 +477,157 @@ enum FromCourse {
     Press { part: String },
     /// Switch an output part on or off.
     Switch { part: String, on: bool },
+    /// The lesson page that is open, with its drawing. The Board page shows it while it is open.
+    Lesson {
+        title: String,
+        url: String,
+        diagram: Option<Value>,
+    },
+    /// Run one of the app's commands, as `laravel <command> <args>` would.
+    Run {
+        id: String,
+        command: String,
+        #[serde(default)]
+        args: Vec<String>,
+    },
+}
+
+/// The lesson open in the course, while a lesson page watches this Pi.
+static LESSON: Mutex<Option<Value>> = Mutex::new(None);
+/// The newest lesson commands, oldest first.
+static RUNS: Mutex<VecDeque<Value>> = Mutex::new(VecDeque::new());
+/// Wakes the relay client to send an update now.
+static NUDGE: tokio::sync::Notify = tokio::sync::Notify::const_new();
+/// Set while the listen loop runs.
+static LISTENING: AtomicBool = AtomicBool::new(false);
+
+/// The lesson open in the course, `{ title, url, diagram }`, for the Board page.
+pub(crate) fn open_lesson() -> Option<Value> {
+    LESSON.lock().unwrap_or_else(|p| p.into_inner()).clone()
+}
+
+pub(crate) fn recent_runs() -> Vec<Value> {
+    RUNS.lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .iter()
+        .cloned()
+        .collect()
+}
+
+/// Adds or replaces the run with `run["id"]`.
+fn record_run(run: Value) {
+    let mut runs = RUNS.lock().unwrap_or_else(|p| p.into_inner());
+    runs.retain(|r| r["id"] != run["id"]);
+    runs.push_back(run);
+    while runs.len() > MAX_RUNS {
+        runs.pop_front();
+    }
+}
+
+/// Why a lesson may not run `command` with `args`, or `None` when it may.
+fn refuse_run(command: &str, args: &[String]) -> Option<String> {
+    let name_ok = !command.is_empty()
+        && command.len() <= 40
+        && command.starts_with(|c: char| c.is_ascii_lowercase())
+        && command
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '-' | '_'));
+    if !name_ok {
+        return Some(format!("\"{command}\" is not a command name."));
+    }
+    // The app's own commands, and gpio:*; never pi:*, cache:*, db:* and the like.
+    let allowed = (!command.contains(':') || command.starts_with("gpio:"))
+        && !NOT_FROM_LESSONS.contains(&command);
+    if !allowed {
+        return Some(format!(
+            "A lesson can't run {command}. Run it on your computer."
+        ));
+    }
+    let arg_ok = |a: &String| {
+        !a.is_empty()
+            && a.len() <= 40
+            && !a.starts_with('-')
+            && a.chars().all(|c| {
+                c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | ':' | '=' | '+' | '-')
+            })
+    };
+    if args.len() > 8 || !args.iter().all(arg_ok) {
+        return Some("Those arguments can't come from a lesson.".to_owned());
+    }
+    None
+}
+
+/// The end of `text`, at most [`MAX_OUTPUT`] bytes.
+fn tail(text: &str) -> String {
+    if text.len() <= MAX_OUTPUT {
+        return text.to_owned();
+    }
+    let mut start = text.len() - MAX_OUTPUT;
+    while !text.is_char_boundary(start) {
+        start += 1;
+    }
+    format!("…{}", &text[start..])
+}
+
+/// Runs a lesson command in its own process, as `laravel <command>` does, and keeps its output for the course.
+async fn run_command(id: String, command: String, args: Vec<String>) {
+    let started = now_ms();
+    let base = json!({ "id": id, "command": command, "args": args, "started_at_ms": started });
+    let finish = |status: &str, output: String| {
+        let mut run = base.clone();
+        run["status"] = json!(status);
+        run["output"] = json!(tail(&output));
+        run["finished_at_ms"] = json!(now_ms());
+        record_run(run);
+        NUDGE.notify_one();
+    };
+    let mut running = base.clone();
+    running["status"] = json!("running");
+    record_run(running);
+    NUDGE.notify_one();
+
+    let exe = match std::env::current_exe() {
+        Ok(exe) => exe,
+        Err(error) => return finish("failed", format!("Could not find the app to run: {error}")),
+    };
+    let child = tokio::process::Command::new(exe)
+        .arg(&command)
+        .args(&args)
+        .current_dir(&laravel::config().app.base_path)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn();
+    let child = match child {
+        Ok(child) => child,
+        Err(error) => return finish("failed", format!("Could not start {command}: {error}")),
+    };
+    match tokio::time::timeout(RUN_TIMEOUT, child.wait_with_output()).await {
+        Ok(Ok(out)) => {
+            let text = format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            finish(
+                if out.status.success() {
+                    "done"
+                } else {
+                    "failed"
+                },
+                text,
+            );
+        }
+        Ok(Err(error)) => finish("failed", format!("{command} stopped: {error}")),
+        Err(_) => finish(
+            "failed",
+            format!(
+                "{command} ran longer than {} seconds, so it was stopped.",
+                RUN_TIMEOUT.as_secs()
+            ),
+        ),
+    }
 }
 
 pub(crate) async fn take_message(gpio: &Gpio, message: Value) {
@@ -481,6 +663,32 @@ async fn apply(gpio: &Gpio, message: FromCourse) -> laravel::Result<()> {
         }
         FromCourse::Press { part } => try_it(gpio, &part, None).await?,
         FromCourse::Switch { part, on } => try_it(gpio, &part, Some(on)).await?,
+        FromCourse::Lesson {
+            title,
+            url,
+            diagram,
+        } => {
+            *LESSON.lock().unwrap_or_else(|p| p.into_inner()) =
+                Some(json!({ "title": title, "url": url, "diagram": diagram }));
+        }
+        FromCourse::Run { id, command, args } => {
+            let refused = if control_mode(gpio).await == "off" {
+                Some("Lessons may not run commands on this Pi. Turn on \"Let lessons use my parts\" on the dashboard.".to_owned())
+            } else {
+                refuse_run(&command, &args)
+            };
+            if let Some(reason) = refused {
+                record_run(
+                    json!({ "id": id, "command": command, "args": args, "status": "refused", "output": reason, "started_at_ms": now_ms(), "finished_at_ms": now_ms() }),
+                );
+                NUDGE.notify_one();
+                return Err(laravel::Error::msg(format!(
+                    "a lesson asked to run {command}: {reason}"
+                )));
+            }
+            tracing::info!("Learn: a lesson runs {command} {}", args.join(" "));
+            laravel::task::spawn(run_command(id, command, args));
+        }
     }
     Ok(())
 }
@@ -599,6 +807,7 @@ fn snapshot(gpio: &Gpio, extras: Extras) -> Value {
         "progress": extras.progress,
         "control": extras.control,
         "errors": recent_errors(),
+        "runs": recent_runs(),
     })
 }
 
@@ -650,6 +859,50 @@ async fn send_update(
     };
     let body = update_body(snapshot(gpio, extras), events);
     Ok(relay(pi, "update", Some(body)).await?.json()?)
+}
+
+/// While a lesson page watches, keeps a listen request waiting at the relay, so
+/// its presses, switches and commands arrive at once instead of with the next update.
+async fn listen(pi: LearnConfig, gpio: Inject<Gpio>) {
+    struct Listening;
+    impl Drop for Listening {
+        fn drop(&mut self) {
+            LISTENING.store(false, Ordering::SeqCst);
+        }
+    }
+    let _listening = Listening;
+    while link().watching {
+        let reply = match relay_within(&pi, "listen", None, LISTEN_TIMEOUT).await {
+            Ok(response) => response
+                .json::<Reply>()
+                .map_err(|e| laravel::Error::msg(e.to_string())),
+            Err(error) => Err(error),
+        };
+        match reply {
+            Ok(reply) => {
+                let busy = !reply.messages.is_empty();
+                for message in reply.messages {
+                    take_message(&gpio, message).await;
+                }
+                if busy {
+                    NUDGE.notify_one();
+                }
+                if !reply.watching {
+                    stop_watching();
+                }
+            }
+            // A relay before 0.6.2's has no listen; the updates still carry messages.
+            Err(error) => {
+                tracing::debug!("Learn: listen failed: {error}");
+                tokio::time::sleep(WATCHING_EVERY * 5).await;
+            }
+        }
+    }
+}
+
+fn stop_watching() {
+    link().watching = false;
+    *LESSON.lock().unwrap_or_else(|p| p.into_inner()) = None;
 }
 
 /// Clears [`RUNNING`] when the client stops, even by a panic, so the tick
@@ -711,13 +964,26 @@ async fn run(pi: LearnConfig, gpio: Inject<Gpio>) {
                 Err(RecvError::Lagged(_)) => {}
                 Err(RecvError::Closed) => subscribed = false,
             },
+            () = NUDGE.notified() => {
+                // A try-it or a command changed something: send it soon.
+                if flush_at.is_none() {
+                    flush_at = Some(Instant::now() + BATCH_DELAY);
+                }
+            },
             () = tokio::time::sleep_until(wake) => {
                 flush_at = None;
                 let batch = std::mem::take(&mut events);
                 let wait = match send_update(&pi, &gpio, &batch).await {
                     Ok(reply) => {
                         went_online();
-                        link().watching = reply.watching;
+                        if reply.watching {
+                            link().watching = true;
+                            if !LISTENING.swap(true, Ordering::SeqCst) {
+                                laravel::task::spawn(listen(pi.clone(), gpio.clone()));
+                            }
+                        } else {
+                            stop_watching();
+                        }
                         announce(&mut announced).await;
                         let busy = !reply.messages.is_empty();
                         for message in reply.messages {
@@ -787,6 +1053,37 @@ mod tests {
     }
 
     #[test]
+    fn lessons_run_the_apps_own_commands_and_gpio_only() {
+        let none: Vec<String> = vec![];
+        let args = |a: &[&str]| a.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert_eq!(refuse_run("blink", &args(&["5"])), None);
+        assert_eq!(refuse_run("gpio:press", &args(&["button"])), None);
+        assert_eq!(
+            refuse_run(
+                "gpio:device",
+                &args(&["weather", "simulate", "temperature=30"])
+            ),
+            None
+        );
+        for command in [
+            "pi:deploy",
+            "pi:ssh",
+            "db:seed",
+            "migrate",
+            "serve",
+            "gpio:watch",
+            "Blink",
+            "",
+            "a b",
+        ] {
+            assert!(refuse_run(command, &none).is_some(), "{command}");
+        }
+        for bad in ["--force", "-x", "a;b", "$(id)", "a b"] {
+            assert!(refuse_run("blink", &args(&[bad])).is_some(), "{bad}");
+        }
+    }
+
+    #[test]
     fn codes_are_renewed_a_minute_before_they_expire() {
         let now = 1_000_000;
         let minutes = |n: u64| Duration::from_secs(n * 60);
@@ -828,7 +1125,7 @@ mod tests {
             .keys()
             .map(String::as_str)
             .collect();
-        assert_eq!(keys.len(), 8);
+        assert_eq!(keys.len(), 9);
         for key in [
             "wiring",
             "devices",
@@ -838,6 +1135,7 @@ mod tests {
             "progress",
             "control",
             "errors",
+            "runs",
         ] {
             assert!(keys.contains(&key), "{key}");
         }

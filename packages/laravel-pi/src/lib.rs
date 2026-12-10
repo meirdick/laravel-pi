@@ -239,4 +239,48 @@ mod tests {
             .assert_json_path("diagram.parts.0.id", "led1");
         app.post("/api/pi/learn/offer").await.assert_status(404);
     }
+
+    #[cfg(feature = "learn")]
+    #[laravel::test(app = app)]
+    async fn the_open_lesson_shows_on_the_board_and_refused_commands_say_why(app: Application) {
+        use laravel_rust_gpio::Gpio;
+        use serde_json::json;
+
+        let _disk = laravel::storage::fake("local").unwrap();
+        let gpio = Gpio::mock();
+        let diagram = json!({ "version": 1, "parts": [{ "id": "status_led", "type": "wokwi-led" }], "connections": [] });
+        crate::learn::take_message(
+            &gpio,
+            json!({ "type": "lesson", "title": "Your first blink", "url": "https://learn.pi.meirdick.com/get-started/first-blink/", "diagram": diagram }),
+        )
+        .await;
+        app.get("/api/pi/diagram")
+            .await
+            .assert_json_path("lesson.title", "Your first blink")
+            .assert_json_path("lesson.diagram.parts.0.id", "status_led")
+            // The saved drawing is left alone.
+            .assert_json_path("source", serde_json::Value::Null);
+
+        // A lesson may not deploy, serve, or reach other command groups.
+        for command in ["pi:deploy", "serve", "cache:clear"] {
+            crate::learn::take_message(
+                &gpio,
+                json!({ "type": "run", "id": command, "command": command, "args": [] }),
+            )
+            .await;
+        }
+        crate::learn::take_message(
+            &gpio,
+            json!({ "type": "run", "id": "flag", "command": "blink", "args": ["--help"] }),
+        )
+        .await;
+        let runs = crate::learn::recent_runs();
+        for id in ["pi:deploy", "serve", "cache:clear", "flag"] {
+            let run = runs
+                .iter()
+                .find(|r| r["id"] == id)
+                .unwrap_or_else(|| panic!("no run {id}"));
+            assert_eq!(run["status"], "refused", "{id}");
+        }
+    }
 }
