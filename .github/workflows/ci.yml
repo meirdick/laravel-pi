@@ -1,0 +1,123 @@
+name: CI
+
+on:
+    push:
+        branches: [main]
+    pull_request:
+
+permissions:
+    contents: read
+
+concurrency:
+    group: ${{ github.workflow }}-${{ github.ref }}
+    cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+    CARGO_TERM_COLOR: always
+    CARGO_INCREMENTAL: 0
+
+jobs:
+    laravel-pi:
+        name: laravel-pi crate and dashboard
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v7
+
+            - uses: actions/setup-node@v7
+              with:
+                  node-version: 24
+                  cache: npm
+                  cache-dependency-path: packages/laravel-pi/dashboard/package-lock.json
+
+            - name: Dashboard
+              working-directory: packages/laravel-pi/dashboard
+              run: |
+                  npm ci
+                  npx tsc --noEmit
+                  npm test
+                  npx vite build
+
+            - uses: dtolnay/rust-toolchain@stable
+              with:
+                  components: rustfmt, clippy
+
+            - uses: Swatinem/rust-cache@v2
+              with:
+                  workspaces: packages/laravel-pi
+                  cache-on-failure: true
+
+            - name: Crate
+              working-directory: packages/laravel-pi
+              run: |
+                  cargo fmt --check
+                  cargo clippy --all-targets -- -D warnings
+                  cargo clippy --all-targets --features learn -- -D warnings
+                  cargo test --lib
+                  cargo test --lib --features learn
+
+    apps:
+        name: ${{ matrix.app }}
+        runs-on: ubuntu-latest
+        strategy:
+            fail-fast: false
+            matrix:
+                app: [starter-kit, learn-kit, skeleton, demos/doorbell]
+        env:
+            # The apps' .cargo/config.toml shares one build dir between apps on a laptop.
+            CARGO_BUILD_BUILD_DIR: '{workspace-root}/target'
+        steps:
+            - uses: actions/checkout@v7
+
+            - uses: actions/setup-node@v7
+              with:
+                  node-version: 24
+
+            # The crate embeds dashboard/dist, and every app builds the crate from this repo.
+            - name: Build the dashboard
+              working-directory: packages/laravel-pi/dashboard
+              run: npm ci && npx vite build
+
+            - name: Frontend
+              working-directory: ${{ matrix.app }}
+              run: |
+                  npm ci
+                  if npm run | grep -q 'types:check'; then npm run types:check; fi
+                  if npm run | grep -qE '^  check$'; then npm run check; fi
+                  npm run build
+
+            - uses: dtolnay/rust-toolchain@stable
+              with:
+                  components: rustfmt, clippy
+
+            - uses: Swatinem/rust-cache@v2
+              with:
+                  workspaces: ${{ matrix.app }}
+                  cache-on-failure: true
+
+            - name: Rust
+              working-directory: ${{ matrix.app }}
+              run: |
+                  cargo fmt --check
+                  cargo clippy --all-targets -- -D warnings
+                  cargo test
+
+    create-laravel-pi:
+        name: create-laravel-pi
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v7
+
+            - uses: actions/setup-node@v7
+              with:
+                  node-version: 24
+                  cache: npm
+                  cache-dependency-path: packages/npm/create-laravel-pi/package-lock.json
+
+            - name: Test
+              working-directory: packages/npm/create-laravel-pi
+              run: |
+                  npm ci
+                  # The real templates need the published crates (npm run sync); one test only copies a template.
+                  mkdir -p templates && cp -r ../../../skeleton templates/skeleton
+                  npm test
+

@@ -1,0 +1,19 @@
+{
+    "version": 1,
+    "author": "Laravel Pi",
+    "editor": "laravel-pi",
+    "parts": [
+        { "type": "wokwi-breadboard-half", "id": "bb1", "top": 0, "left": 0, "attrs": {} },
+        { "type": "board-raspberry-pi", "id": "pi", "top": 250, "left": -10, "attrs": { "model": "4" } },
+        { "type": "wokwi-led", "id": "status_led", "top": 15.6, "left": 90.6, "attrs": { "color": "red" } },
+        { "type": "wokwi-resistor", "id": "r1", "top": 100.7, "left": 85.6, "rotate": 90, "attrs": { "value": "330" } },
+        { "type": "wokwi-pushbutton", "id": "button", "top": 54, "left": 180, "attrs": { "color": "blue" } }
+    ],
+    "connections": [
+        ["bb1:11b.j", "pi:GPIO17", "orange", ["v20"]],
+        ["bb1:10t.e", "bb1:bn.8", "black", ["v0"]],
+        ["bb1:bn.25", "pi:GND.1", "black", ["v20"]],
+        ["button:1.l", "pi:GPIO27", "blue", ["h-6", "v100"]],
+        ["button:2.r", "bb1:bn.22", "black", ["h8"]]
+    ]
+}

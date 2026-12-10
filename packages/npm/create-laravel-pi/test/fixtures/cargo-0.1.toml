@@ -1,0 +1,5 @@
+[package]
+name = "old"
+
+[dependencies]
+laravel-rust = { version = "0.1", features = ["database-sqlite"] }

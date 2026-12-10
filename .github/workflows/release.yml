@@ -1,0 +1,146 @@
+name: Release
+
+# Push a tag such as v0.6.0. It publishes laravel-pi to crates.io, then
+# create-laravel-pi to npm (its learn template needs the new crate), then
+# makes a GitHub release. A package whose version doesn't match the tag, or
+# that is already published, is skipped. Both registries use trusted
+# publishing for this file, so there are no tokens to store.
+
+on:
+    push:
+        tags: ['v*']
+
+permissions:
+    contents: read
+
+concurrency:
+    group: release
+    cancel-in-progress: false
+
+env:
+    CARGO_TERM_COLOR: always
+
+jobs:
+    crate:
+        name: laravel-pi to crates.io
+        runs-on: ubuntu-latest
+        permissions:
+            id-token: write
+        outputs:
+            published: ${{ steps.check.outputs.publish }}
+        steps:
+            - uses: actions/checkout@v7
+
+            - name: Match the tag
+              id: check
+              working-directory: packages/laravel-pi
+              run: |
+                  version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)"
+                  if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+                      echo "laravel-pi is $version, the tag is $GITHUB_REF_NAME: skipped"
+                      echo "publish=false" >> "$GITHUB_OUTPUT"
+                  elif curl -sfA 'laravel-pi release (github.com/meirdick)' "https://crates.io/api/v1/crates/laravel-pi/$version" >/dev/null; then
+                      echo "laravel-pi $version is already on crates.io: skipped"
+                      echo "publish=false" >> "$GITHUB_OUTPUT"
+                  else
+                      echo "publish=true" >> "$GITHUB_OUTPUT"
+                  fi
+
+            - uses: actions/setup-node@v7
+              if: steps.check.outputs.publish == 'true'
+              with:
+                  node-version: 24
+
+            - name: Build the dashboard
+              if: steps.check.outputs.publish == 'true'
+              working-directory: packages/laravel-pi/dashboard
+              run: npm ci && npx vite build
+
+            - uses: dtolnay/rust-toolchain@stable
+              if: steps.check.outputs.publish == 'true'
+
+            - uses: rust-lang/crates-io-auth-action@v1
+              if: steps.check.outputs.publish == 'true'
+              id: auth
+
+            - name: Publish
+              if: steps.check.outputs.publish == 'true'
+              working-directory: packages/laravel-pi
+              # dashboard/dist is built here and ignored by git.
+              run: cargo publish --allow-dirty
+              env:
+                  CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+
+    npm:
+        name: create-laravel-pi to npm
+        needs: crate
+        runs-on: ubuntu-latest
+        permissions:
+            id-token: write
+        steps:
+            - uses: actions/checkout@v7
+
+            - name: Match the tag
+              id: check
+              working-directory: packages/npm/create-laravel-pi
+              run: |
+                  version="$(node -p "require('./package.json').version")"
+                  if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+                      echo "create-laravel-pi is $version, the tag is $GITHUB_REF_NAME: skipped"
+                      echo "publish=false" >> "$GITHUB_OUTPUT"
+                  elif npm view "create-laravel-pi@$version" version >/dev/null 2>&1; then
+                      echo "create-laravel-pi $version is already on npm: skipped"
+                      echo "publish=false" >> "$GITHUB_OUTPUT"
+                  else
+                      echo "publish=true" >> "$GITHUB_OUTPUT"
+                  fi
+
+            - uses: actions/setup-node@v7
+              if: steps.check.outputs.publish == 'true'
+              with:
+                  node-version: 24
+                  registry-url: https://registry.npmjs.org
+
+            # Trusted publishing needs npm 11.5.1 or later.
+            - name: Update npm
+              if: steps.check.outputs.publish == 'true'
+              run: npm install -g npm@^11.5.1
+
+            - uses: dtolnay/rust-toolchain@stable
+              if: steps.check.outputs.publish == 'true'
+
+            # sync-templates runs `cargo generate-lockfile` in each template, which
+            # needs the crate just published. The crates.io index can lag a minute.
+            - name: Make the templates
+              if: steps.check.outputs.publish == 'true'
+              working-directory: packages/npm/create-laravel-pi
+              run: |
+                  npm ci
+                  for attempt in 1 2 3 4 5 6; do
+                      npm run sync && break
+                      [ "$attempt" = 6 ] && exit 1
+                      echo "crates.io doesn't have the crate yet; trying again in 30 seconds"
+                      sleep 30
+                  done
+                  npm test
+
+            - name: Publish
+              if: steps.check.outputs.publish == 'true'
+              working-directory: packages/npm/create-laravel-pi
+              run: npm publish --access public
+
+    github:
+        name: GitHub release
+        needs: [crate, npm]
+        runs-on: ubuntu-latest
+        permissions:
+            contents: write
+        steps:
+            - uses: actions/checkout@v7
+
+            - name: Release
+              env:
+                  GH_TOKEN: ${{ github.token }}
+              run: |
+                  gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 \
+                      || gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --generate-notes --verify-tag

@@ -1,0 +1,6 @@
+[package]
+name = "blog"
+
+[dependencies]
+laravel-rust = { version = "0.2", features = ["database-sqlite"] }
+serde = "1"

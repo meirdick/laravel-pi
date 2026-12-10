@@ -1,0 +1,44 @@
+{
+    "name": "create-laravel-pi",
+    "version": "0.6.1",
+    "description": "Create a Laravel Pi app: Laravel for Rust on a Raspberry Pi, with a live GPIO dashboard",
+    "keywords": [
+        "laravel",
+        "raspberry-pi",
+        "gpio",
+        "rust",
+        "starter-kit",
+        "create"
+    ],
+    "homepage": "https://pi.meirdick.com",
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/meirdick/laravel-pi.git"
+    },
+    "license": "MIT",
+    "type": "module",
+    "main": "index.js",
+    "exports": "./index.js",
+    "bin": {
+        "create-laravel-pi": "bin/create-laravel-pi.js"
+    },
+    "files": [
+        "bin",
+        "src",
+        "index.js",
+        "templates",
+        "README.md",
+        "LICENSE.md"
+    ],
+    "engines": {
+        "node": ">=22.18"
+    },
+    "scripts": {
+        "sync": "node scripts/sync-templates.mjs",
+        "prepack": "node scripts/sync-templates.mjs",
+        "test": "node --test test/"
+    },
+    "dependencies": {
+        "@clack/prompts": "^1.9.0"
+    }
+}
