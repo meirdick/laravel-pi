@@ -32,7 +32,7 @@ Open http://localhost:8000/pi.
 laravel pi:setup
 ```
 
-It finds the Pi on your network, asks for your user name on the Pi, offers to set up key login (`ssh-copy-id`), saves `PI_HOST` in `.env`, and offers to install the cross-compiler (`cargo-zigbuild`, `zig`). Every step can be skipped. Flags: `--host`, `--user`, `--install-compiler`, `--no-install-compiler`. On a Raspberry Pi it stops: the app uses that Pi's real pins.
+It finds the Pi on your network, asks for your user name on the Pi, sets up key login with its own key (`~/.ssh/laravel-pi`, so an SSH agent such as 1Password does not ask on each deploy), saves `PI_HOST` in `.env`, and offers to install the cross-compiler (`cargo-zigbuild`, `zig`). Every step can be skipped. Flags: `--host`, `--user`, `--install-compiler`, `--no-install-compiler`. On a Raspberry Pi it stops: the app uses that Pi's real pins.
 
 The dashboard header names the machine and says if the pins are real or simulated.
 

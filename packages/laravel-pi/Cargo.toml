@@ -1,6 +1,6 @@
 [package]
 name = "laravel-pi"
-version = "0.6.2"
+version = "0.6.3"
 edition = "2024"
 rust-version = "1.99"
 description = "Laravel for Rust on a Raspberry Pi: a live GPIO dashboard, an access code, deploy, Wi-Fi setup, and pi:* commands"

@@ -33,7 +33,7 @@ They run on the developer's machine, in the app folder, and reach the Pi over SS
 | --- | --- |
 | `pi:install [--pi\|--no-pi]` | After `cargo add` and the two providers (`GpioServiceProvider::new()`): writes `src/hardware.rs`, switches to `::wiring(hardware::wiring)`, adds `PI_*` to `.env`, writes skills, offers `pi:setup`. Idempotent. |
 | `pi:find` | Scans this machine's /24 network for SSH hosts. Marks Raspberry Pis. Shows if the app port is open. |
-| `pi:setup [--host] [--user] [--install-compiler\|--no-install-compiler]` | Finds the Pi, asks for the user, offers `ssh-copy-id`, saves `PI_HOST`, offers to install the cross-compiler. Skippable; stops on a Pi. |
+| `pi:setup [--host] [--user] [--install-compiler\|--no-install-compiler]` | Finds the Pi, asks for the user, sets up key login with laravel-pi's own key (`~/.ssh/laravel-pi`; every `pi:*` command then skips the SSH agent), saves `PI_HOST`, offers to install the cross-compiler. Skippable; stops on a Pi. |
 | `pi:deploy [host] [--skip-assets]` | With no `PI_HOST`: runs `pi:setup` first. Then: `npm run build`, cross-compile, rsync, `.env`, systemd units (server, worker, and `<app>-reverb` when the `REVERB_*` keys are set and the binary has `reverb:start`), migrate, restart. Copies the local `REVERB_APP_ID/KEY/SECRET` to the Pi. Prints URL, dashboard URL, access code, memory. |
 | `pi:wifi [ssid] [--password] [--now] [--host]` | Saves a network with `nmcli`. No `ssid`: pick from a scan on the Pi. |
 | `pi:status [--host]` | Services, Wi-Fi network, IP, uptime, temperature, memory, free disk. |

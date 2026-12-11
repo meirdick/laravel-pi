@@ -1,6 +1,6 @@
 {
     "name": "create-laravel-pi",
-    "version": "0.6.2",
+    "version": "0.6.3",
     "description": "Create a Laravel Pi app: Laravel for Rust on a Raspberry Pi, with a live GPIO dashboard",
     "keywords": [
         "laravel",

@@ -501,6 +501,7 @@ pub async fn ssh(
     let plan = plan(host)?;
     let dir = deployment::resolve_dir(&plan).await?;
     let status = std::process::Command::new("ssh")
+        .args(crate::remote::ssh_options())
         .args([
             "-t",
             &plan.remote.host,
@@ -524,6 +525,7 @@ pub async fn run(
     let plan = plan(host)?;
     let dir = deployment::resolve_dir(&plan).await?;
     let mut ssh = std::process::Command::new("ssh");
+    ssh.args(crate::remote::ssh_options());
     if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
         ssh.arg("-t");
     }

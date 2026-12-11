@@ -167,30 +167,60 @@ pub async fn run(console: &mut Console, options: Options) -> laravel::Result<Out
     };
     let host = format!("{}@{}", user.trim(), address.trim());
 
+    // laravel-pi logs in with its own key, so no SSH agent asks to approve each deploy.
+    let key = crate::remote::ensure_key()?;
+    let public = format!("{}.pub", key.display());
     if !Remote::new(host.clone()).reachable().await {
-        console.warn(format!("{host} does not accept key login yet."));
-        let copy = options.interactive
-            && console
-                .confirm(format!(
-                    "Run ssh-copy-id {host} now? It asks for your Pi password once."
-                ))
-                .default(true)
-                .await?;
-        if !copy {
-            console.info(format!(
-                "Set up key login, then run `laravel pi:setup` again: ssh-copy-id {host}"
-            ));
-            return Ok(no_pi(console));
-        }
-        let ok = std::process::Command::new("ssh-copy-id")
-            .arg(&host)
+        // A login that works already (another key, or an agent) copies the
+        // key without a password. Otherwise ssh-copy-id asks for it once.
+        let quiet = std::process::Command::new("ssh-copy-id")
+            .args([
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                "ConnectTimeout=10",
+                "-i",
+                &public,
+                &host,
+            ])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
             .status()
             .is_ok_and(|s| s.success());
-        if !ok {
+        if !quiet {
+            console.warn(format!("{host} does not accept key login yet."));
+            let copy = options.interactive
+                && console
+                    .confirm(format!(
+                        "Copy laravel-pi's SSH key to {host} now? It asks for your Pi password once."
+                    ))
+                    .default(true)
+                    .await?;
+            if !copy {
+                console.info(format!(
+                    "Set up key login, then run `laravel pi:setup` again: ssh-copy-id -i {public} {host}"
+                ));
+                return Ok(no_pi(console));
+            }
+            let ok = std::process::Command::new("ssh-copy-id")
+                .args(["-i", &public, &host])
+                .status()
+                .is_ok_and(|s| s.success());
+            if !ok {
+                return Err(laravel::Error::msg(format!(
+                    "ssh-copy-id did not finish. Check that SSH is on (Raspberry Pi Imager, OS customisation), then run: ssh-copy-id -i {public} {host}"
+                )));
+            }
+        }
+        if !Remote::new(host.clone()).reachable().await {
             return Err(laravel::Error::msg(format!(
-                "ssh-copy-id did not finish. Check that SSH is on (Raspberry Pi Imager, OS customisation), then run: ssh-copy-id {host}"
+                "copied the key, but {host} still does not accept it. Check ~/.ssh/authorized_keys on the Pi"
             )));
         }
+        console.success(format!(
+            "{host} accepts laravel-pi's key ({}).",
+            key.display()
+        ));
     }
 
     set_env(Path::new(".env"), "PI_HOST", &host)
